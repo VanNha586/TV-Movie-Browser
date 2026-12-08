@@ -126,6 +126,22 @@ async function runProxyServiceTests() {
     assert.strictEqual(/URLSearchParams/.test(proxySrc), false, 'proxy-service.js must not use URLSearchParams (missing in Tizen Node 4.4.3)');
     assert.strictEqual(/Buffer\.from\s*\(/.test(proxySrc), false, 'proxy-service.js must not use Buffer.from(str) (breaks Tizen Node 4.4.3)');
 
+    // Test 3c: Dailymotion SPA regressions — meta refresh rewrite, Navigation API escape guard & <base href> /proxy rescue
+    var dmHtml =
+        '<!DOCTYPE html><html><head>' +
+        '<meta http-equiv="refresh" content="0;url=https://www.dailymotion.com/vn" />' +
+        '</head><body><div>Dailymotion</div></body></html>';
+    var rewrittenDm = proxyService.rewriteProxiedHtml(dmHtml, 'https://www.dailymotion.com/', 'http://127.0.0.1:8123');
+    assert.ok(
+        rewrittenDm.indexOf('http://127.0.0.1:8123/proxy?url=https%3A%2F%2Fwww.dailymotion.com%2Fvn') !== -1,
+        'meta http-equiv="refresh" must be rewritten through local proxy to prevent X-Frame-Options: DENY escape'
+    );
+    assert.ok(
+        rewrittenDm.indexOf('window.navigation.addEventListener("navigate"') !== -1 &&
+        rewrittenDm.indexOf('accidentalProxy') !== -1,
+        'Injected bridge must intercept programmatic window.location / Navigation API escapes and <base href> /proxy collisions'
+    );
+
     // Test 4: Live HTTP Reverse Proxy against Gzipped X-Frame-Options Upstream, Referer-Protected Embed, & Catch-All SPA API
     var upstreamServer = http.createServer(function (req, res) {
         if (req.url === '/blocked-page') {
@@ -155,6 +171,27 @@ async function runProxyServiceTests() {
             }
             res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
             res.end('<html><head></head><body><video id="v" src="https://cdn.example.com/4k.m3u8"></video></body></html>');
+            return;
+        }
+        if (req.url === '/v1/graphql' && req.method === 'POST') {
+            var bodyChunks = [];
+            req.on('data', function (c) { bodyChunks.push(c); });
+            req.on('end', function () {
+                var rawBody = Buffer.concat(bodyChunks).toString('utf8');
+                if (req.headers['authorization'] !== 'Bearer dm_access_token_999' || !req.headers['content-length']) {
+                    res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ error: 'invalid_token' }));
+                    return;
+                }
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({
+                    ok: true,
+                    auth: req.headers['authorization'],
+                    customHeader: req.headers['x-dm-client'] || '',
+                    contentLength: parseInt(req.headers['content-length'], 10),
+                    body: rawBody
+                }));
+            });
             return;
         }
         res.writeHead(404);
@@ -205,6 +242,45 @@ async function runProxyServiceTests() {
         });
         assert.strictEqual(catchAllRes.statusCode, 200, 'Catch-all Next.js data route must return 200 OK');
         assert.strictEqual(JSON.parse(catchAllRes.body).pageProps.channel, 'VTV1 HD');
+
+        // 4e. Dailymotion OAuth/GraphQL POST through /raw preserves Authorization, Content-Length & custom X-* headers (preventing 401 -> ?retry XFO escape)
+        var gqlPayload = JSON.stringify({ query: '{ viewer { id } }' });
+        var gqlRes = await new Promise(function (resolve, reject) {
+            var req = http.request({
+                hostname: '127.0.0.1',
+                port: proxyPort,
+                path: '/raw?url=' + encodeURIComponent(upstreamBase + '/v1/graphql') + '&referer=' + encodeURIComponent('https://www.dailymotion.com/'),
+                method: 'POST',
+                headers: {
+                    'Authorization': 'Bearer dm_access_token_999',
+                    'X-DM-Client': 'neon-web',
+                    'Content-Type': 'application/json',
+                    'Content-Length': Buffer.byteLength(gqlPayload, 'utf8')
+                }
+            }, function (res) {
+                var chunks = [];
+                res.on('data', function (c) { chunks.push(c); });
+                res.on('end', function () {
+                    resolve({
+                        statusCode: res.statusCode,
+                        headers: res.headers,
+                        body: Buffer.concat(chunks).toString('utf8')
+                    });
+                });
+            });
+            req.on('error', reject);
+            req.write(gqlPayload, 'utf8');
+            req.end();
+        });
+        assert.strictEqual(gqlRes.statusCode, 200, 'POST /raw with Authorization Bearer token must succeed 200 OK instead of 401');
+        var gqlJson = JSON.parse(gqlRes.body);
+        assert.strictEqual(gqlJson.auth, 'Bearer dm_access_token_999', 'Upstream must receive Authorization header intact');
+        assert.strictEqual(gqlJson.customHeader, 'neon-web', 'Upstream must receive custom X-* headers intact');
+        assert.strictEqual(gqlJson.contentLength, Buffer.byteLength(gqlPayload, 'utf8'), 'Upstream must receive explicit Content-Length');
+        assert.ok(
+            String(gqlRes.headers['access-control-allow-headers'] || '').toLowerCase().indexOf('authorization') !== -1,
+            'CORS Access-Control-Allow-Headers must explicitly permit Authorization'
+        );
     } finally {
         await new Promise(function (resolve) { proxyService.stopProxyServer(resolve); });
         await new Promise(function (resolve) { upstreamServer.close(resolve); });

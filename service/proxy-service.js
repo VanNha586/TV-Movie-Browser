@@ -111,15 +111,54 @@ function parseHttpUrl(rawUrl) {
     };
 }
 
-function setCorsHeaders(res, reqOrigin) {
+function setCorsHeaders(res, reqOrigin, reqAccessHeaders) {
     var hasExplicitOrigin = !!(reqOrigin && reqOrigin !== 'null');
     res.setHeader('Access-Control-Allow-Origin', hasExplicitOrigin ? reqOrigin : '*');
     if (hasExplicitOrigin) {
         res.setHeader('Access-Control-Allow-Credentials', 'true');
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD');
-    res.setHeader('Access-Control-Allow-Headers', '*');
+    var allowHdrs = reqAccessHeaders
+        ? String(reqAccessHeaders)
+        : 'Authorization, Content-Type, Accept, Origin, X-Requested-With, Range, Cache-Control, Pragma, If-None-Match, If-Modified-Since';
+    res.setHeader('Access-Control-Allow-Headers', allowHdrs);
     res.setHeader('Access-Control-Expose-Headers', '*');
+}
+
+function extractForwardableClientHeaders(inHeaders) {
+    var out = {};
+    if (!inHeaders || typeof inHeaders !== 'object') return out;
+    var skipMap = {
+        'host': true,
+        'connection': true,
+        'keep-alive': true,
+        'proxy-authenticate': true,
+        'proxy-authorization': true,
+        'proxy-connection': true,
+        'te': true,
+        'trailer': true,
+        'transfer-encoding': true,
+        'upgrade': true,
+        'origin': true,
+        'referer': true,
+        'user-agent': true,
+        'accept-encoding': true,
+        'content-length': true,
+        'cookie': true,
+        'accept': true,
+        'content-type': true,
+        'upgrade-insecure-requests': true
+    };
+    var keys = Object.keys(inHeaders);
+    for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        var lower = k.toLowerCase();
+        if (skipMap[lower] || lower.indexOf('sec-') === 0) continue;
+        if (inHeaders[k] !== undefined && inHeaders[k] !== null) {
+            out[k] = inHeaders[k];
+        }
+    }
+    return out;
 }
 
 function isSelfProxyTarget(targetUrl, proxyPort) {
@@ -364,6 +403,58 @@ function buildInjectedBridgeScript(targetUrl, proxyOrigin) {
                 'window.location.assign(nextProxy);' +
             '}' +
         '},true);' +
+        // 4b. Intercept GET <form> submissions & programmatic window.location / Navigation API escapes
+        //     so <base href="https://..."> never kicks the iframe out to unproxied X-Frame-Options: DENY pages (e.g. www.dailymotion.com)!
+        'document.addEventListener("submit",function(e){' +
+            'var f=e.target;' +
+            'if(!f||f.tagName!=="FORM")return;' +
+            'var method=String(f.getAttribute("method")||"GET").toUpperCase();' +
+            'if(method!=="GET")return;' +
+            'var rawAct=f.getAttribute("action")||TARGET_URL;' +
+            'if(/^javascript:/i.test(rawAct))return;' +
+            'var absAct=toAbs(rawAct);' +
+            'if(!absAct||!/^https?:\\/\\//i.test(absAct)||isAlreadyProxied(absAct))return;' +
+            'e.preventDefault();' +
+            'var pairs=[];' +
+            'var els=f.elements||[];' +
+            'for(var i=0;i<els.length;i++){' +
+                'var el=els[i];' +
+                'if(!el||!el.name||el.disabled)continue;' +
+                'var t=(el.type||"").toLowerCase();' +
+                'if((t==="checkbox"||t==="radio")&&!el.checked)continue;' +
+                'pairs.push(encodeURIComponent(el.name)+"="+encodeURIComponent(el.value||""));' +
+            '}' +
+            'var dest=absAct+(pairs.length>0?((absAct.indexOf("?")===-1?"?":"&")+pairs.join("&")):"");' +
+            'try{window.parent.postMessage({type:"tv-proxy-navigated",url:dest},"*");}catch(err){}' +
+            'window.location.assign(wrapFrame(dest));' +
+        '},true);' +
+        'if(window.navigation&&typeof window.navigation.addEventListener==="function"){' +
+            'window.navigation.addEventListener("navigate",function(ev){' +
+                'try{' +
+                    'if(!ev||!ev.cancelable||ev.hashChange||ev.downloadRequest!==null)return;' +
+                    'var destUrl=(ev.destination&&ev.destination.url)?String(ev.destination.url):"";' +
+                    'if(!destUrl||isAlreadyProxied(destUrl)||destUrl.indexOf(PROXY_ORIGIN+"/oauth/")===0)return;' +
+                    'if(/^(javascript|about|blob|data):/i.test(destUrl))return;' +
+                    'if(isGoogleAuthEndpoint(destUrl)){' +
+                        'ev.preventDefault();' +
+                        'try{window.parent.postMessage({type:"tv-site-google-login-intercepted",siteUrl:TARGET_URL,authUrl:destUrl},"*");}catch(e){}' +
+                        'return;' +
+                    '}' +
+                    'var accidentalProxy=destUrl.match(/^https?:\\/\\/[^\\/]+(\\/(?:proxy|raw)\\?url=[\\s\\S]+)$/i);' +
+                    'if(accidentalProxy){' +
+                        'ev.preventDefault();' +
+                        'window.location.replace(PROXY_ORIGIN+accidentalProxy[1]);' +
+                        'return;' +
+                    '}' +
+                    'if(/^https?:\\/\\//i.test(destUrl)&&destUrl.indexOf(PROXY_ORIGIN+"/")!==0){' +
+                        'ev.preventDefault();' +
+                        'var proxiedDest=wrapFrame(destUrl);' +
+                        'try{window.parent.postMessage({type:"tv-proxy-navigated",url:destUrl},"*");}catch(e){}' +
+                        'window.location.replace(proxiedDest);' +
+                    '}' +
+                '}catch(err){}' +
+            '});' +
+        '}' +
         // 5. Virtual TV Remote Cursor & Scroll commands from parent TV App
         'var lastHoverEl=null;' +
         'window.addEventListener("message",function(e){' +
@@ -485,6 +576,9 @@ function rewriteProxiedHtml(html, finalTargetUrl, proxyOrigin) {
     // 3. Strip inline <meta http-equiv="Content-Security-Policy"> & <meta http-equiv="X-Frame-Options"> tags
     var adjusted = String(html)
         .replace(/<meta[^>]+http-equiv=(["'])(?:content-security-policy|x-frame-options)\1[^>]*>/gi, '')
+        .replace(/(<meta[^>]+http-equiv=(["'])refresh\2[^>]+content=(["'])[^"']*?\burl=)(https?:\/\/[^"'\s>]+)/gi, function (full, prefix, q1, q2, refreshUrl) {
+            return prefix + proxyOrigin + '/proxy?url=' + encodeURIComponent(refreshUrl) + '&referer=' + encodeURIComponent(normalizedBase);
+        })
         .replace(/window\.top\s*!==?\s*window\.self/g, 'false')
         .replace(/top\s*!==?\s*self/g, 'false')
         .replace(/self\s*!==?\s*top/g, 'false')
@@ -539,11 +633,20 @@ function fetchUpstream(targetUrl, options, redirectCount, callback) {
         'Referer': refererToUse
     };
 
+    var extraHdrs = options.extraHeaders || {};
+    var extraKeys = Object.keys(extraHdrs);
+    for (var eh = 0; eh < extraKeys.length; eh++) {
+        reqHeaders[extraKeys[eh]] = extraHdrs[extraKeys[eh]];
+    }
+
     if (options.method && options.method !== 'GET' && options.method !== 'HEAD') {
         reqHeaders['Origin'] = originToUse;
         if (options.contentType) {
             reqHeaders['Content-Type'] = options.contentType;
         }
+    }
+    if (options.body && options.body.length > 0) {
+        reqHeaders['Content-Length'] = options.body.length;
     }
     if (options.cookie) {
         reqHeaders['Cookie'] = options.cookie;
@@ -707,6 +810,7 @@ function handleProxiedUpstreamRequest(req, res, targetUrl, customReferer, proxyO
             accept: req.headers['accept'] || '*/*',
             contentType: req.headers['content-type'] || '',
             cookie: req.headers['cookie'] || '',
+            extraHeaders: extractForwardableClientHeaders(req.headers),
             body: reqBody
         }, 0, function (err, upstreamRes, finalUrl) {
             if (err || !upstreamRes) {
@@ -730,7 +834,7 @@ function handleProxiedUpstreamRequest(req, res, targetUrl, customReferer, proxyO
                     res.setHeader(headerKeys[h], safeHeaders[headerKeys[h]]);
                 } catch (e) {}
             }
-            setCorsHeaders(res, req.headers['origin']);
+            setCorsHeaders(res, req.headers['origin'], req.headers['access-control-request-headers']);
 
             var isHtml = contentType.toLowerCase().indexOf('text/html') !== -1;
 
@@ -767,7 +871,7 @@ function createProxyHttpServer(port) {
 
     var srv = http.createServer(function (req, res) {
         var actualPort = (srv.address() && srv.address().port) || listenPort || DEFAULT_PORT;
-        setCorsHeaders(res, req.headers['origin']);
+        setCorsHeaders(res, req.headers['origin'], req.headers['access-control-request-headers']);
         if (req.method === 'OPTIONS') {
             res.writeHead(204);
             res.end();

@@ -1882,7 +1882,9 @@
         }
 
         // 7. External movie URL with movie slug (e.g. vn2e.my/xem/phim-...) -> Try Native HLS/3D Match first, fallback to Local Proxy!
-        if (intent && intent.keyword && intent.keyword.length >= 2 && window.TVResolver) {
+        //    Skip PhimAPI hijack for known general video/streaming platforms (e.g. dailymotion.com, youtube.com, tv360.vn) so they open directly via Local Proxy.
+        var isGeneralWebPlatform = /(^|\.)(dailymotion\.com|youtube\.com|youtu\.be|vimeo\.com|tv360\.vn|fptplay\.vn|vieon\.vn|facebook\.com|tiktok\.com|bilibili\.tv|iq\.com|wetv\.vip|netflix\.com|wikipedia\.org|archive\.org)$/i.test(getHostname(clean));
+        if (!isGeneralWebPlatform && intent && intent.keyword && intent.keyword.length >= 2 && window.TVResolver) {
             var surface = showPortalSurface();
             if (surface) {
                 surface.innerHTML = '<div class="empty-state-box">Đang phân tích link <strong>' + escHtml(getHostname(clean)) + '</strong>...</div>';
