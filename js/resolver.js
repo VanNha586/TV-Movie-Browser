@@ -9,6 +9,108 @@
     var proxyCheckPromise = null;
     var lastProxyCheckTs = 0;
 
+    var CACHE_TTL_MS = 120000;
+    var CACHE_MAX_ENTRIES = 40;
+    var responseCache = {};
+    var responseCacheKeys = [];
+    var lastNetworkError = null;
+
+    function getCachedValue(key) {
+        var entry = responseCache[key];
+        if (!entry) return null;
+        if ((Date.now() - entry.ts) > CACHE_TTL_MS) {
+            delete responseCache[key];
+            responseCacheKeys = responseCacheKeys.filter(function (k) { return k !== key; });
+            return null;
+        }
+        return entry.value;
+    }
+
+    function setCachedValue(key, value) {
+        if (!key || value == null) return;
+        if (!Object.prototype.hasOwnProperty.call(responseCache, key)) {
+            responseCacheKeys.push(key);
+            while (responseCacheKeys.length > CACHE_MAX_ENTRIES) {
+                var oldest = responseCacheKeys.shift();
+                delete responseCache[oldest];
+            }
+        }
+        responseCache[key] = {
+            value: value,
+            ts: Date.now()
+        };
+    }
+
+    function clearCache() {
+        responseCache = {};
+        responseCacheKeys = [];
+    }
+
+    function recordNetworkSuccess() {
+        lastNetworkError = null;
+    }
+
+    function recordNetworkError(err, sourceUrl) {
+        var isOffline = (typeof window.navigator !== 'undefined' && window.navigator.onLine === false);
+        lastNetworkError = {
+            message: isOffline
+                ? 'TV đang mất kết nối mạng Internet (Wi-Fi / LAN)'
+                : ((err && err.message === 'Timeout')
+                    ? 'Máy chủ phim phản hồi quá thời gian chờ (Timeout)'
+                    : 'Không thể kết nối tới nguồn dữ liệu phim trực tuyến'),
+            offline: isOffline,
+            rawError: err && err.message ? String(err.message) : 'NetworkError',
+            url: sourceUrl || '',
+            ts: Date.now()
+        };
+    }
+
+    function parseQueryString(queryStr) {
+        var map = {};
+        if (!queryStr) return map;
+        var clean = String(queryStr).replace(/^\?/, '');
+        if (!clean) return map;
+        var pairs = clean.split('&');
+        for (var i = 0; i < pairs.length; i++) {
+            var part = pairs[i];
+            if (!part) continue;
+            var eqIdx = part.indexOf('=');
+            var rawKey = eqIdx === -1 ? part : part.slice(0, eqIdx);
+            var rawVal = eqIdx === -1 ? '' : part.slice(eqIdx + 1);
+            try {
+                var key = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+                var val = decodeURIComponent(rawVal.replace(/\+/g, ' '));
+                map[key] = val;
+            } catch (e) {
+                map[rawKey] = rawVal;
+            }
+        }
+        return map;
+    }
+
+    function parseUrlSafe(rawUrl) {
+        if (!rawUrl) return null;
+        try {
+            if (typeof URL === 'function') {
+                var parsed = new URL(rawUrl);
+                return {
+                    protocol: parsed.protocol,
+                    hostname: parsed.hostname,
+                    pathname: parsed.pathname,
+                    href: parsed.href
+                };
+            }
+        } catch (e) {}
+        var m = String(rawUrl).match(/^(https?:)\/\/([^\/:?#]+)(?::\d+)?(\/[^?#]*)?/i);
+        if (!m) return null;
+        return {
+            protocol: m[1].toLowerCase(),
+            hostname: m[2],
+            pathname: m[3] || '/',
+            href: String(rawUrl)
+        };
+    }
+
     function stripHtml(raw) {
         if (!raw) return '';
         return decodeHtmlEntities(String(raw).replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
@@ -75,6 +177,32 @@
                 }
             });
         });
+    }
+
+    function fetchJsonWithRetry(url, timeoutMs, retries) {
+        var maxRetries = typeof retries === 'number' ? retries : 1;
+        var attempt = 0;
+        function runAttempt() {
+            return fetchWithTimeout(url, {}, timeoutMs || 10000).then(function (r) {
+                if (!r.ok) {
+                    throw new Error('HTTP ' + r.status);
+                }
+                return r.json();
+            }).then(function (json) {
+                recordNetworkSuccess();
+                return json;
+            }).catch(function (err) {
+                if (attempt < maxRetries && !(typeof window.navigator !== 'undefined' && window.navigator.onLine === false)) {
+                    attempt++;
+                    return new Promise(function (resolve) {
+                        setTimeout(resolve, 300 * attempt);
+                    }).then(runAttempt);
+                }
+                recordNetworkError(err, url);
+                throw err;
+            });
+        }
+        return runAttempt();
     }
 
     function pingProxyHealthOnce() {
@@ -156,12 +284,21 @@
                 return fetchWithTimeout(getRawRelayUrl(targetUrl, referer), {}, 14000)
                     .then(function (r) {
                         if (!r.ok) throw new Error('HTTP ' + r.status);
+                        recordNetworkSuccess();
                         return r.text();
+                    })
+                    .catch(function (err) {
+                        recordNetworkError(err, targetUrl);
+                        throw err;
                     });
             }
             return fetchWithTimeout(targetUrl, {}, 14000).then(function (r) {
                 if (!r.ok) throw new Error('HTTP ' + r.status);
+                recordNetworkSuccess();
                 return r.text();
+            }).catch(function (err) {
+                recordNetworkError(err, targetUrl);
+                throw err;
             });
         });
     }
@@ -181,10 +318,8 @@
         if (!/^https?:\/\//i.test(clean) && /^hhkungfu\.[a-z]+/i.test(clean)) {
             clean = 'https://' + clean;
         }
-        var u;
-        try {
-            u = new URL(clean);
-        } catch (e) {
+        var u = parseUrlSafe(clean);
+        if (!u) {
             return null;
         }
         if (!/(^|\.)hhkungfu\.[a-z]+$/i.test(u.hostname)) {
@@ -242,6 +377,10 @@
 
     function fetchHHKungfuFeed(page, searchQuery) {
         var pg = page && page > 0 ? page : 1;
+        var cacheKey = 'hhk_feed:' + pg + ':' + String(searchQuery || '').toLowerCase();
+        var cached = getCachedValue(cacheKey);
+        if (cached) return Promise.resolve(cached);
+
         var apiUrl = HHKUNGFU_BASE + '/wp-json/wp/v2/posts?per_page=18&page=' + pg + '&_embed=1';
         if (searchQuery) {
             apiUrl += '&search=' + encodeURIComponent(searchQuery);
@@ -249,7 +388,7 @@
         return smartFetchJson(apiUrl, HHKUNGFU_BASE + '/')
             .then(function (posts) {
                 if (!Array.isArray(posts)) return [];
-                return posts.map(function (p) {
+                var mapped = posts.map(function (p) {
                     var poster = extractWpFeaturedPoster(p);
                     return {
                         name: stripHtml(p.title && p.title.rendered ? p.title.rendered : p.slug),
@@ -264,6 +403,10 @@
                         source: 'hhkungfu'
                     };
                 });
+                if (mapped.length > 0) {
+                    setCachedValue(cacheKey, mapped);
+                }
+                return mapped;
             })
             .catch(function () {
                 return [];
@@ -375,10 +518,18 @@
     function fetchHHKungfuDetail(movieSlug) {
         var cleanSlug = String(movieSlug || '').replace(/^hhkungfu:/i, '').replace(/^\/+|\/+$/g, '');
         if (!cleanSlug) return Promise.resolve(null);
+        var cacheKey = 'hhk_detail:' + cleanSlug;
+        var cached = getCachedValue(cacheKey);
+        if (cached) return Promise.resolve(cached);
+
         var pageUrl = HHKUNGFU_BASE + '/' + cleanSlug;
         return smartFetchText(pageUrl, HHKUNGFU_BASE + '/')
             .then(function (html) {
-                return parseHHKungfuMovieHtml(html, cleanSlug);
+                var parsed = parseHHKungfuMovieHtml(html, cleanSlug);
+                if (parsed) {
+                    setCachedValue(cacheKey, parsed);
+                }
+                return parsed;
             })
             .catch(function () {
                 return null;
@@ -399,12 +550,12 @@
         }
 
         var queryStr = rawUrl.slice('hhkungfu://play?'.length);
-        var params = new URLSearchParams(queryStr);
-        var postId = params.get('post_id') || '';
-        var ep = params.get('ep') || '';
-        var sv = params.get('sv') || '1';
-        var type = params.get('type') || 'pro';
-        var ref = params.get('ref') || (HHKUNGFU_BASE + '/');
+        var params = parseQueryString(queryStr);
+        var postId = params.post_id || '';
+        var ep = params.ep || '';
+        var sv = params.sv || '1';
+        var type = params.type || 'pro';
+        var ref = params.ref || (HHKUNGFU_BASE + '/');
 
         var ajaxUrl = HHKUNGFU_BASE + '/player/player.php?action=dox_ajax_player' +
             '&post_id=' + encodeURIComponent(postId) +
@@ -447,26 +598,23 @@
 
         if (isUrl) {
             var normalized = /^https?:\/\//i.test(text) ? text : ('https://' + text);
-            try {
-                var u = new URL(normalized);
-                hostname = u.hostname.replace(/^www\./, '');
-                var parts = u.pathname.split('/').filter(function (p) { return p && p.length > 1; });
-                if (parts.length === 0) {
-                    return {
-                        isUrl: true,
-                        url: normalized,
-                        hostname: hostname,
-                        keyword: '',
-                        episodeNumber: null,
-                        preferAudio: ''
-                    };
-                }
-                working = parts[parts.length - 1];
-                if (/^(tap|ep|episode|xem|watch)-?\d+/i.test(working) && parts.length >= 2) {
-                    working = parts[parts.length - 2] + '-' + working;
-                }
-            } catch (e) {
-                return null;
+            var u = parseUrlSafe(normalized);
+            if (!u) return null;
+            hostname = u.hostname.replace(/^www\./, '');
+            var parts = u.pathname.split('/').filter(function (p) { return p && p.length > 1; });
+            if (parts.length === 0) {
+                return {
+                    isUrl: true,
+                    url: normalized,
+                    hostname: hostname,
+                    keyword: '',
+                    episodeNumber: null,
+                    preferAudio: ''
+                };
+            }
+            working = parts[parts.length - 1];
+            if (/^(tap|ep|episode|xem|watch)-?\d+/i.test(working) && parts.length >= 2) {
+                working = parts[parts.length - 2] + '-' + working;
             }
         }
 
@@ -549,10 +697,20 @@
     }
 
     function searchPhimApi(keyword, limit) {
-        var url = API_BASE + '/v1/api/tim-kiem?keyword=' + encodeURIComponent(keyword) + '&limit=' + (limit || 14);
-        return fetch(url)
-            .then(function (r) { return r.json(); })
-            .then(function (json) { return normalizeCatalogList(json); })
+        var lim = limit || 14;
+        var cacheKey = 'phim_search:' + lim + ':' + String(keyword || '').toLowerCase();
+        var cached = getCachedValue(cacheKey);
+        if (cached) return Promise.resolve(cached);
+
+        var url = API_BASE + '/v1/api/tim-kiem?keyword=' + encodeURIComponent(keyword) + '&limit=' + lim;
+        return fetchJsonWithRetry(url, 10000, 1)
+            .then(function (json) {
+                var list = normalizeCatalogList(json);
+                if (list.length > 0) {
+                    setCachedValue(cacheKey, list);
+                }
+                return list;
+            })
             .catch(function () { return []; });
     }
 
@@ -575,16 +733,23 @@
         if (cat === 'hhkungfu') {
             return fetchHHKungfuFeed(pg, '');
         }
+        var cacheKey = 'portal_feed:' + cat + ':' + pg;
+        var cached = getCachedValue(cacheKey);
+        if (cached) return Promise.resolve(cached);
+
         var endpoint;
         if (cat === 'phim-moi') {
             endpoint = API_BASE + '/danh-sach/phim-moi-cap-nhat?page=' + pg;
         } else {
             endpoint = API_BASE + '/v1/api/danh-sach/' + encodeURIComponent(cat) + '?page=' + pg + '&limit=18';
         }
-        return fetch(endpoint)
-            .then(function (r) { return r.json(); })
+        return fetchJsonWithRetry(endpoint, 10000, 1)
             .then(function (json) {
-                return normalizeCatalogList(json);
+                var list = normalizeCatalogList(json);
+                if (list.length > 0) {
+                    setCachedValue(cacheKey, list);
+                }
+                return list;
             })
             .catch(function () {
                 return [];
@@ -601,8 +766,11 @@
         if (String(slug).indexOf('hhkungfu:') === 0) {
             return fetchHHKungfuDetail(slug);
         }
-        return fetch(API_BASE + '/phim/' + encodeURIComponent(slug))
-            .then(function (r) { return r.json(); })
+        var cacheKey = 'phim_detail:' + slug;
+        var cached = getCachedValue(cacheKey);
+        if (cached) return Promise.resolve(cached);
+
+        return fetchJsonWithRetry(API_BASE + '/phim/' + encodeURIComponent(slug), 10000, 1)
             .then(function (json) {
                 if (!json || !json.movie) return null;
                 var m = json.movie;
@@ -630,7 +798,7 @@
                     }
                 }
 
-                return {
+                var detailObj = {
                     name: m.name || '',
                     originName: m.origin_name || '',
                     slug: m.slug || slug,
@@ -643,6 +811,10 @@
                     source: 'phimapi',
                     servers: cleanServers
                 };
+                if (cleanServers.length > 0) {
+                    setCachedValue(cacheKey, detailObj);
+                }
+                return detailObj;
             })
             .catch(function () {
                 return null;
@@ -767,6 +939,12 @@
 
     window.TVResolver = {
         LOCAL_PROXY_BASE: LOCAL_PROXY_BASE,
+        parseQueryString: parseQueryString,
+        clearCache: clearCache,
+        getLastNetworkError: function () { return lastNetworkError; },
+        isOffline: function () {
+            return typeof window.navigator !== 'undefined' && window.navigator.onLine === false;
+        },
         launchTizenBackgroundService: launchTizenBackgroundService,
         ensureProxyReady: ensureProxyReady,
         isProxyReady: function () { return proxyReady; },

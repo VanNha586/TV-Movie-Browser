@@ -1,0 +1,217 @@
+'use strict';
+
+var assert = require('assert');
+var http = require('http');
+var proxyService = require('../service/proxy-service.js');
+
+function httpGetJson(url, headers) {
+    var parsed = proxyService.parseHttpUrl(url);
+    return new Promise(function (resolve, reject) {
+        http.get({
+            hostname: parsed.hostname,
+            port: parsed.port,
+            path: parsed.path,
+            headers: headers || {}
+        }, function (res) {
+            var chunks = [];
+            res.on('data', function (c) { chunks.push(c); });
+            res.on('end', function () {
+                resolve({
+                    statusCode: res.statusCode,
+                    headers: res.headers,
+                    body: Buffer.concat(chunks).toString('utf8')
+                });
+            });
+        }).on('error', reject);
+    });
+}
+
+async function testProxyHardening() {
+    var srv = await new Promise(function (resolve, reject) {
+        proxyService.startProxyServer(0, function (err, s) {
+            if (err) reject(err); else resolve(s);
+        });
+    });
+    var port = srv.address().port;
+    var base = 'http://127.0.0.1:' + port;
+
+    try {
+        // 1. Self-proxy SSRF loop must be blocked with 400
+        assert.strictEqual(proxyService.isSelfProxyTarget(base + '/health', port), true);
+        var selfRes = await httpGetJson(base + '/proxy?url=' + encodeURIComponent(base + '/health'));
+        assert.strictEqual(selfRes.statusCode, 400, 'Self-proxy loop must return HTTP 400');
+        assert.ok(selfRes.body.indexOf('Self-proxy loop blocked') !== -1);
+
+        // 2. CORS headers: file:// ('null' origin) gets '*' without invalid Allow-Credentials: true
+        var fileOriginRes = await httpGetJson(base + '/health', { 'Origin': 'null' });
+        assert.strictEqual(fileOriginRes.headers['access-control-allow-origin'], '*');
+        assert.strictEqual(fileOriginRes.headers['access-control-allow-credentials'], undefined);
+
+        // 3. Explicit origin gets reflected origin + Allow-Credentials: true
+        var webOriginRes = await httpGetJson(base + '/health', { 'Origin': 'http://localhost:3000' });
+        assert.strictEqual(webOriginRes.headers['access-control-allow-origin'], 'http://localhost:3000');
+        assert.strictEqual(webOriginRes.headers['access-control-allow-credentials'], 'true');
+
+        // 4. Injected bridge uses safe scrollBy try/catch fallback for Tizen 3.0-4.0
+        var rewritten = proxyService.rewriteProxiedHtml('<html><head></head><body></body></html>', 'https://example.com/', base);
+        assert.ok(rewritten.indexOf('catch(err){window.scrollBy(d.dx||0,d.dy||0);}') !== -1);
+    } finally {
+        await new Promise(function (resolve) { proxyService.stopProxyServer(resolve); });
+    }
+}
+
+async function testTizen3CompatAndResilience() {
+    var savedURL = global.URL;
+    var savedURLSearchParams = global.URLSearchParams;
+    var savedNavDesc = Object.getOwnPropertyDescriptor(global, 'navigator');
+    var mockNav = { onLine: true };
+    var storageMap = {};
+    var throwQuota = false;
+    var fetchCalls = 0;
+    var mockFetch = null;
+
+    try {
+        // Simulate Tizen 3.0 (Chromium 47) where URLSearchParams is missing and URL constructor may fail
+        global.URLSearchParams = undefined;
+        global.URL = undefined;
+
+        global.window = global;
+        Object.defineProperty(global, 'navigator', { value: mockNav, configurable: true, writable: true });
+        global.localStorage = {
+            getItem: function (k) { return Object.prototype.hasOwnProperty.call(storageMap, k) ? storageMap[k] : null; },
+            setItem: function (k, v) {
+                if (throwQuota) throw new Error('QuotaExceededError');
+                storageMap[k] = String(v);
+            }
+        };
+        global.indexedDB = null;
+        global.fetch = function (url, opts) {
+            fetchCalls++;
+            return mockFetch(url, opts);
+        };
+
+        delete require.cache[require.resolve('../js/storage.js')];
+        delete require.cache[require.resolve('../js/resolver.js')];
+        require('../js/storage.js');
+        require('../js/resolver.js');
+
+        await global.TVStorage.init();
+
+        // 1. parseQueryString & resolvePlayableTarget work WITHOUT URLSearchParams or URL!
+        var q = global.TVResolver.parseQueryString('?post_id=836&ep=tap-12&type=vip4kv2&title=Th%C3%B4n+Ph%E1%BB%87');
+        assert.strictEqual(q.post_id, '836');
+        assert.strictEqual(q.ep, 'tap-12');
+        assert.strictEqual(q.type, 'vip4kv2');
+        assert.strictEqual(q.title, 'Thôn Phệ');
+
+        var hhkParsed = global.TVResolver.parseHHKungfuUrl('https://hhkungfu.ee/watch-dau-pha/tap-105-sv1.html');
+        assert.ok(hhkParsed);
+        assert.strictEqual(hhkParsed.movieSlug, 'dau-pha');
+        assert.strictEqual(hhkParsed.episodeNumber, 105);
+
+        var intentParsed = global.TVResolver.parseMovieIntent('https://phimmoi.example/xem-phim/linh-kiem-ton-tap-18-vietsub');
+        assert.ok(intentParsed);
+        assert.strictEqual(intentParsed.isUrl, true);
+        assert.strictEqual(intentParsed.episodeNumber, 18);
+        assert.strictEqual(intentParsed.preferAudio, 'vietsub');
+
+        mockFetch = function (url) {
+            if (url.indexOf('/health') !== -1) return Promise.reject(new Error('No proxy'));
+            if (url.indexOf('dox_ajax_player') !== -1) {
+                return Promise.resolve({
+                    ok: true,
+                    status: 200,
+                    text: function () { return Promise.resolve('{"stream":"https://cdn.example.com/live/ep12.m3u8"}'); }
+                });
+            }
+            return Promise.reject(new Error('Unexpected: ' + url));
+        };
+
+        var playable = await global.TVResolver.resolvePlayableTarget('hhkungfu://play?post_id=99&ep=tap-12&sv=1&type=pro&ref=https%3A%2F%2Fhhkungfu.ee%2F');
+        assert.strictEqual(playable.kind, 'video');
+        assert.strictEqual(playable.url, 'https://cdn.example.com/live/ep12.m3u8');
+
+        // 2. Retry + TTL Cache on fetchPortalFeed
+        global.TVResolver.clearCache();
+        var feedAttempts = 0;
+        mockFetch = function (url) {
+            if (url.indexOf('phim-moi-cap-nhat') !== -1) {
+                feedAttempts++;
+                if (feedAttempts === 1) {
+                    return Promise.reject(new Error('Transient Wi-Fi packet drop'));
+                }
+                return Promise.resolve({
+                    ok: true,
+                    status: 200,
+                    json: function () {
+                        return Promise.resolve({
+                            items: [{ name: 'Phim Test 4K', slug: 'phim-test-4k', year: 2025, poster_url: 'https://img.example/p.jpg' }]
+                        });
+                    }
+                });
+            }
+            return Promise.reject(new Error('Unexpected'));
+        };
+
+        var feed1 = await global.TVResolver.fetchPortalFeed('phim-moi', 1);
+        assert.strictEqual(feed1.length, 1);
+        assert.strictEqual(feed1[0].slug, 'phim-test-4k');
+        assert.strictEqual(feedAttempts, 2, 'Should retry once after transient error');
+        assert.strictEqual(global.TVResolver.getLastNetworkError(), null, 'Network error cleared after retry succeeds');
+
+        // Second call hits TTL cache (zero extra network calls!)
+        var feed2 = await global.TVResolver.fetchPortalFeed('phim-moi', 1);
+        assert.strictEqual(feed2.length, 1);
+        assert.strictEqual(feedAttempts, 2, 'Second call within TTL must hit memory cache');
+
+        // 3. Offline detection & lastNetworkError recording
+        global.TVResolver.clearCache();
+        mockNav.onLine = false;
+        mockFetch = function () { return Promise.reject(new Error('ERR_INTERNET_DISCONNECTED')); };
+        var offlineFeed = await global.TVResolver.fetchPortalFeed('phim-le', 1);
+        assert.strictEqual(offlineFeed.length, 0);
+        assert.strictEqual(global.TVResolver.isOffline(), true);
+        var netErr = global.TVResolver.getLastNetworkError();
+        assert.ok(netErr && netErr.offline === true);
+
+        // 4. TVStorage silent settings update, unsubscribe, QuotaExceeded resilience, and backup validation
+        var notifyCount = 0;
+        var unsub = global.TVStorage.subscribe(function () { notifyCount++; });
+        global.TVStorage.updateSettings({ volume: 65 }, true);
+        assert.strictEqual(notifyCount, 0, 'Silent volume update must not trigger full UI subscriber re-render');
+        assert.strictEqual(global.TVStorage.getSettings().volume, 65);
+
+        global.TVStorage.updateSettings({ autoNext: false });
+        assert.strictEqual(notifyCount, 1, 'Normal setting update must notify subscribers');
+
+        unsub();
+        global.TVStorage.updateSettings({ autoNext: true });
+        assert.strictEqual(notifyCount, 1, 'Unsubscribed listener must not fire');
+
+        assert.throws(function () {
+            global.TVStorage.importBackupJson('["not-an-object"]');
+        }, /không đúng định dạng/);
+
+        throwQuota = true;
+        global.TVStorage.updateSettings({ seekStep: 15 }, true);
+        assert.strictEqual(global.TVStorage.getDiagnostics().localStorageOk, false, 'Diagnostics should report localStorage quota issue without throwing');
+    } finally {
+        global.URL = savedURL;
+        global.URLSearchParams = savedURLSearchParams;
+        if (savedNavDesc) {
+            Object.defineProperty(global, 'navigator', savedNavDesc);
+        }
+    }
+}
+
+(async function run() {
+    console.log('Running Core Tizen Compatibility & Hardening Tests...');
+    await testProxyHardening();
+    console.log('  [PASS] Proxy SSRF loop protection, CORS compliance, and Tizen scrollBy bridge');
+    await testTizen3CompatAndResilience();
+    console.log('  [PASS] Tizen 3.0 URL/Query compat, retry+cache, offline error state, and storage hardening');
+    console.log('ALL CORE TIZEN COMPATIBILITY TESTS PASSED!');
+})().catch(function (err) {
+    console.error('CORE COMPAT TEST FAILED:', err);
+    process.exit(1);
+});

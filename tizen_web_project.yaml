@@ -68,6 +68,7 @@ excludes:
   - \.gitignore
   - tests/*
   - start-pc-proxy.bat
+  - js/main.js
   - webUnitTest/*
 
 # project dependencies

@@ -1,6 +1,48 @@
 (function (window) {
     'use strict';
 
+    /* ---------- TIZEN 3.0+ (CHROMIUM 47+) BASELINE POLYFILLS ---------- */
+    if (typeof Object.assign !== 'function') {
+        Object.assign = function (target) {
+            if (target == null) throw new TypeError('Cannot convert undefined or null to object');
+            var to = Object(target);
+            for (var index = 1; index < arguments.length; index++) {
+                var nextSource = arguments[index];
+                if (nextSource != null) {
+                    for (var nextKey in nextSource) {
+                        if (Object.prototype.hasOwnProperty.call(nextSource, nextKey)) {
+                            to[nextKey] = nextSource[nextKey];
+                        }
+                    }
+                }
+            }
+            return to;
+        };
+    }
+
+    if (window.Element && !window.Element.prototype.matches) {
+        window.Element.prototype.matches =
+            window.Element.prototype.msMatchesSelector ||
+            window.Element.prototype.webkitMatchesSelector ||
+            function (s) {
+                var matches = (this.document || this.ownerDocument).querySelectorAll(s);
+                var i = matches.length;
+                while (--i >= 0 && matches.item(i) !== this) {}
+                return i > -1;
+            };
+    }
+
+    if (window.Element && !window.Element.prototype.closest) {
+        window.Element.prototype.closest = function (s) {
+            var el = this;
+            while (el != null && el.nodeType === 1) {
+                if (window.Element.prototype.matches.call(el, s)) return el;
+                el = el.parentElement || el.parentNode;
+            }
+            return null;
+        };
+    }
+
     var LS_KEY = 'tv_movie_browser_state_v1';
     var IDB_NAME = 'TVMovieBrowserDB';
     var IDB_VERSION = 1;
@@ -258,6 +300,9 @@
     var state = null;
     var dbInstance = null;
     var listeners = [];
+    var idbDebounceTimer = null;
+    var lastLocalStorageOk = true;
+    var lastStorageBytes = 0;
 
     function openIndexedDB() {
         return new Promise(function (resolve) {
@@ -308,21 +353,36 @@
         });
     }
 
-    function writeToIndexedDB(data) {
+    function writeToIndexedDB(data, debounced) {
         if (!dbInstance) return;
-        try {
-            var tx = dbInstance.transaction([IDB_STORE], 'readwrite');
-            var store = tx.objectStore(IDB_STORE);
-            store.put(data, IDB_RECORD_KEY);
-        } catch (err) {
-            console.warn('[TVStorage] IndexedDB write skipped:', err);
+        function commitWrite() {
+            idbDebounceTimer = null;
+            if (!dbInstance) return;
+            try {
+                var tx = dbInstance.transaction([IDB_STORE], 'readwrite');
+                var store = tx.objectStore(IDB_STORE);
+                store.put(data, IDB_RECORD_KEY);
+            } catch (err) {
+                console.warn('[TVStorage] IndexedDB write skipped:', err);
+            }
         }
+        if (debounced) {
+            if (idbDebounceTimer) clearTimeout(idbDebounceTimer);
+            idbDebounceTimer = setTimeout(commitWrite, 400);
+            return;
+        }
+        if (idbDebounceTimer) {
+            clearTimeout(idbDebounceTimer);
+            idbDebounceTimer = null;
+        }
+        commitWrite();
     }
 
     function readFromLocalStorage() {
         try {
             var raw = window.localStorage.getItem(LS_KEY);
             if (!raw) return null;
+            lastStorageBytes = raw.length;
             return JSON.parse(raw);
         } catch (err) {
             return null;
@@ -331,8 +391,12 @@
 
     function writeToLocalStorage(data) {
         try {
-            window.localStorage.setItem(LS_KEY, JSON.stringify(data));
+            var serialized = JSON.stringify(data);
+            lastStorageBytes = serialized.length;
+            window.localStorage.setItem(LS_KEY, serialized);
+            lastLocalStorageOk = true;
         } catch (err) {
+            lastLocalStorageOk = false;
             console.warn('[TVStorage] LocalStorage write warning:', err);
         }
     }
@@ -382,7 +446,7 @@
     function persist(silent) {
         state.updatedAt = Date.now();
         writeToLocalStorage(state);
-        writeToIndexedDB(state);
+        writeToIndexedDB(state, !!silent);
         if (!silent) {
             notify();
         }
@@ -423,9 +487,28 @@
         },
 
         subscribe: function (fn) {
-            if (typeof fn === 'function') {
+            if (typeof fn === 'function' && listeners.indexOf(fn) === -1) {
                 listeners.push(fn);
             }
+            return function () {
+                listeners = listeners.filter(function (item) { return item !== fn; });
+            };
+        },
+
+        unsubscribe: function (fn) {
+            listeners = listeners.filter(function (item) { return item !== fn; });
+        },
+
+        getDiagnostics: function () {
+            var st = this.getState();
+            return {
+                localStorageOk: lastLocalStorageOk,
+                indexedDbOk: !!dbInstance,
+                approxBytes: lastStorageBytes || JSON.stringify(st).length,
+                websiteCount: st.websites.length,
+                movieCount: st.movies.length,
+                historyCount: st.history.length
+            };
         },
 
         getState: function () {
@@ -437,9 +520,10 @@
             return this.getState().settings;
         },
 
-        updateSettings: function (patch) {
+        updateSettings: function (patch, silent) {
+            state = this.getState();
             state.settings = Object.assign({}, state.settings, patch || {});
-            persist();
+            persist(!!silent);
             return state.settings;
         },
 
@@ -810,7 +894,16 @@
         },
 
         importBackupJson: function (rawJson) {
+            if (!rawJson || typeof rawJson !== 'string' || !rawJson.trim()) {
+                throw new Error('Nội dung JSON sao lưu đang trống');
+            }
             var parsed = JSON.parse(rawJson);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                throw new Error('Dữ liệu JSON không đúng định dạng sao lưu của TV Movie Browser');
+            }
+            if (!Array.isArray(parsed.movies) && !Array.isArray(parsed.websites) && !parsed.settings) {
+                throw new Error('Không tìm thấy dữ liệu phim, website hoặc cài đặt hợp lệ trong bản sao lưu');
+            }
             state = sanitizeState(parsed);
             persist();
             return state;

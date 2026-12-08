@@ -23,6 +23,8 @@ var zlib = require('zlib');
 
 var DEFAULT_PORT = 8123;
 var DEFAULT_UA = 'Mozilla/5.0 (SMART-TV; LINUX; Tizen 8.0) AppleWebKit/537.36 (KHTML, like Gecko) 108.0.5359.1/8.0 TV Safari/537.36';
+var MAX_HTML_BUFFER_BYTES = 8 * 1024 * 1024;
+var MAX_REQ_BODY_BYTES = 2 * 1024 * 1024;
 
 var serverInstance = null;
 var lastActiveTargetOrigin = '';
@@ -73,11 +75,22 @@ function parseHttpUrl(rawUrl) {
 }
 
 function setCorsHeaders(res, reqOrigin) {
-    res.setHeader('Access-Control-Allow-Origin', reqOrigin || '*');
-    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    var hasExplicitOrigin = !!(reqOrigin && reqOrigin !== 'null');
+    res.setHeader('Access-Control-Allow-Origin', hasExplicitOrigin ? reqOrigin : '*');
+    if (hasExplicitOrigin) {
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+    }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD');
     res.setHeader('Access-Control-Allow-Headers', '*');
     res.setHeader('Access-Control-Expose-Headers', '*');
+}
+
+function isSelfProxyTarget(targetUrl, proxyPort) {
+    var parsed = parseHttpUrl(targetUrl);
+    if (!parsed) return false;
+    var hostLower = String(parsed.hostname || '').toLowerCase();
+    var isLoopback = (hostLower === '127.0.0.1' || hostLower === 'localhost' || hostLower === '::1' || hostLower === '[::1]');
+    return isLoopback && parsed.port === proxyPort;
 }
 
 function sanitizeSetCookie(cookieVal) {
@@ -251,7 +264,7 @@ function buildInjectedBridgeScript(targetUrl, proxyOrigin) {
             'var d=e&&e.data;' +
             'if(!d||!d.type)return;' +
             'if(d.type==="tv-cursor-scroll"){' +
-                'window.scrollBy({top:d.dy||0,left:d.dx||0,behavior:"smooth"});' +
+                'try{window.scrollBy({top:d.dy||0,left:d.dx||0,behavior:"smooth"});}catch(err){window.scrollBy(d.dx||0,d.dy||0);}' +
             '}else if(d.type==="tv-cursor-move"){' +
                 'var el=document.elementFromPoint(d.x,d.y);' +
                 'if(el!==lastHoverEl){' +
@@ -474,8 +487,21 @@ function readDecompressedBuffer(upstreamRes, callback) {
     }
 
     var chunks = [];
+    var totalBytes = 0;
     var done = false;
-    stream.on('data', function (chunk) { chunks.push(chunk); });
+    stream.on('data', function (chunk) {
+        if (done) return;
+        totalBytes += chunk.length;
+        if (totalBytes > MAX_HTML_BUFFER_BYTES) {
+            done = true;
+            try {
+                if (typeof upstreamRes.destroy === 'function') upstreamRes.destroy();
+            } catch (e) {}
+            callback(new Error('Upstream HTML exceeded maximum safe TV memory buffer (8MB)'));
+            return;
+        }
+        chunks.push(chunk);
+    });
     stream.on('end', function () {
         if (done) return;
         done = true;
@@ -494,8 +520,18 @@ function collectRequestBody(req, callback) {
         return;
     }
     var chunks = [];
+    var totalBytes = 0;
     var done = false;
-    req.on('data', function (c) { chunks.push(c); });
+    req.on('data', function (c) {
+        if (done) return;
+        totalBytes += c.length;
+        if (totalBytes > MAX_REQ_BODY_BYTES) {
+            done = true;
+            callback(new Error('Request payload too large'));
+            return;
+        }
+        chunks.push(c);
+    });
     req.on('end', function () {
         if (done) return;
         done = true;
@@ -635,6 +671,11 @@ function createProxyHttpServer(port) {
                 res.end(JSON.stringify({ status: 'error', message: 'Missing or invalid url query parameter' }));
                 return;
             }
+            if (isSelfProxyTarget(targetUrl, actualPort)) {
+                res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ status: 'error', message: 'Self-proxy loop blocked' }));
+                return;
+            }
             handleProxiedUpstreamRequest(req, res, targetUrl, customReferer, proxyOrigin, pathname === '/proxy');
             return;
         }
@@ -707,7 +748,9 @@ if (require.main === module || (typeof tizen !== 'undefined')) {
 
 module.exports = {
     DEFAULT_PORT: DEFAULT_PORT,
+    MAX_HTML_BUFFER_BYTES: MAX_HTML_BUFFER_BYTES,
     parseHttpUrl: parseHttpUrl,
+    isSelfProxyTarget: isSelfProxyTarget,
     startProxyServer: startProxyServer,
     stopProxyServer: stopProxyServer,
     rewriteProxiedHtml: rewriteProxiedHtml,
