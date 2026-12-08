@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets" id="http://yourdomain/TVMovieBrowser" version="1.3.0" viewmodes="maximized">
+<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets" id="http://yourdomain/TVMovieBrowser" version="1.3.1" viewmodes="maximized">
    <access origin="*" subdomains="true"></access>
    <tizen:allow-navigation>*</tizen:allow-navigation>
    <tizen:content-security-policy>default-src * 'self' http: https: data: blob: filesystem: mediastream: 'unsafe-inline' 'unsafe-eval'; style-src * 'self' http: https: 'unsafe-inline'; script-src * 'self' http: https: data: blob: 'unsafe-inline' 'unsafe-eval'; frame-src * 'self' http: https: data: blob:; media-src * 'self' http: https: data: blob: mediastream:; img-src * 'self' http: https: data: blob:; connect-src * 'self' http: https: data: blob:; worker-src * 'self' blob:;</tizen:content-security-policy>

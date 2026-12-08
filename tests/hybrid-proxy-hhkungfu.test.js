@@ -33,6 +33,28 @@ function httpGet(url, customHeaders) {
     });
 }
 
+function httpGetBuffer(url, customHeaders) {
+    var parsed = proxyService.parseHttpUrl(url);
+    return new Promise(function (resolve, reject) {
+        http.get({
+            hostname: parsed.hostname,
+            port: parsed.port,
+            path: parsed.path,
+            headers: customHeaders || {}
+        }, function (res) {
+            var chunks = [];
+            res.on('data', function (c) { chunks.push(c); });
+            res.on('end', function () {
+                resolve({
+                    statusCode: res.statusCode,
+                    headers: res.headers,
+                    buffer: Buffer.concat(chunks)
+                });
+            });
+        }).on('error', reject);
+    });
+}
+
 /* ==========================================================================
    PART 1: Unit & Live HTTP Integration Tests for service/proxy-service.js
    ========================================================================== */
@@ -194,6 +216,41 @@ async function runProxyServiceTests() {
             });
             return;
         }
+        if (req.url === '/stream/74b512a1/master.m3u8?expires=1796799999&signature=abc123') {
+            if (req.headers['referer'] !== 'https://v2.streamvsmov.com/' || !req.headers['origin']) {
+                res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ error: 'Missing Origin or Referer' }));
+                return;
+            }
+            res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8' });
+            res.end(
+                '#EXTM3U\n' +
+                '#EXT-X-VERSION:3\n' +
+                '#EXT-X-TARGETDURATION:6\n' +
+                '#EXT-X-PLAYLIST-TYPE:VOD\n' +
+                '#EXTINF:6.000000,\n' +
+                '/file/tiktok/74b512a1/file-tiktok_1.png\n' +
+                '#EXT-X-ENDLIST\n'
+            );
+            return;
+        }
+        if (req.url === '/file/tiktok/74b512a1/file-tiktok_1.png') {
+            if (req.headers['referer'] !== 'https://v2.streamvsmov.com/' || !req.headers['origin']) {
+                res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+                res.end('Forbidden segment');
+                return;
+            }
+            // Simulate VSMOV 501-byte fake PNG header prepended to 3 valid 188-byte MPEG-TS packets (0x47 sync bytes)
+            var fakePngHeader = Buffer.alloc(501, 0x11);
+            fakePngHeader[0] = 0x89; fakePngHeader[1] = 0x50; fakePngHeader[2] = 0x4E; fakePngHeader[3] = 0x47;
+            var tsPackets = Buffer.alloc(188 * 3, 0xAA);
+            tsPackets[0] = 0x47;
+            tsPackets[188] = 0x47;
+            tsPackets[376] = 0x47;
+            res.writeHead(200, { 'Content-Type': 'image/png' });
+            res.end(Buffer.concat([fakePngHeader, tsPackets]));
+            return;
+        }
         res.writeHead(404);
         res.end('Not found');
     });
@@ -281,6 +338,40 @@ async function runProxyServiceTests() {
             String(gqlRes.headers['access-control-allow-headers'] || '').toLowerCase().indexOf('authorization') !== -1,
             'CORS Access-Control-Allow-Headers must explicitly permit Authorization'
         );
+
+        // 4f. HLS Playlist & PNG-Disguised MPEG-TS Segment Relay (/hls.m3u8 + /hls-seg.ts for Thuyết Minh 4K/FHD streams)
+        var pureTs = Buffer.alloc(376, 0x00);
+        pureTs[0] = 0x47; pureTs[188] = 0x47;
+        assert.strictEqual(proxyService.findMpegTsSyncOffset(pureTs), 0, 'Pure MPEG-TS buffer must keep offset 0');
+
+        var fmp4Init = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6F, 0x6D]);
+        var paddedFmp4 = Buffer.concat([fmp4Init, Buffer.alloc(400, 0x47)]);
+        assert.strictEqual(proxyService.findMpegTsSyncOffset(paddedFmp4), 0, 'fMP4 ftyp segment must never strip bytes even if 0x47 occurs inside payload');
+
+        var hlsMasterRes = await httpGet(
+            proxyBase + '/hls.m3u8?url=' + encodeURIComponent(upstreamBase + '/stream/74b512a1/master.m3u8?expires=1796799999&signature=abc123') +
+            '&referer=' + encodeURIComponent('https://v2.streamvsmov.com/')
+        );
+        assert.strictEqual(hlsMasterRes.statusCode, 200, '/hls.m3u8 relay must return 200 OK with Origin & Referer');
+        assert.ok(
+            String(hlsMasterRes.headers['content-type'] || '').indexOf('application/vnd.apple.mpegurl') !== -1,
+            '/hls.m3u8 must return Apple HLS MIME type'
+        );
+        assert.strictEqual(hlsMasterRes.headers['access-control-allow-origin'], '*', '/hls.m3u8 must enable wildcard CORS');
+        var rewrittenSegLine = hlsMasterRes.body.split('\n').filter(function (l) { return l && l.charAt(0) !== '#'; })[0];
+        assert.ok(
+            rewrittenSegLine && rewrittenSegLine.indexOf(proxyBase + '/hls-seg.ts?url=') === 0,
+            'Disguised .png segment URI must be rewritten to /hls-seg.ts endpoint'
+        );
+
+        var hlsSegRes = await httpGetBuffer(rewrittenSegLine);
+        assert.strictEqual(hlsSegRes.statusCode, 200, '/hls-seg.ts must return 200 OK');
+        assert.strictEqual(hlsSegRes.headers['content-type'], 'video/mp2t', '/hls-seg.ts must normalize Content-Type from image/png to video/mp2t');
+        assert.strictEqual(hlsSegRes.headers['access-control-allow-origin'], '*', '/hls-seg.ts must enable wildcard CORS');
+        assert.strictEqual(hlsSegRes.buffer.length, 188 * 3, '501-byte fake PNG header must be cleanly stripped, leaving exact 3x188 MPEG-TS packets');
+        assert.strictEqual(hlsSegRes.buffer[0], 0x47, 'Output segment byte 0 must be MPEG-TS sync byte 0x47 for Samsung AVPlay & Hls.js');
+        assert.strictEqual(hlsSegRes.buffer[188], 0x47, 'Output segment byte 188 must be MPEG-TS sync byte 0x47');
+        assert.strictEqual(hlsSegRes.buffer[376], 0x47, 'Output segment byte 376 must be MPEG-TS sync byte 0x47');
     } finally {
         await new Promise(function (resolve) { proxyService.stopProxyServer(resolve); });
         await new Promise(function (resolve) { upstreamServer.close(resolve); });

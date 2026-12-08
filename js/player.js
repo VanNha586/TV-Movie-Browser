@@ -665,7 +665,11 @@
         }
 
         var resolverPromise = (window.TVResolver && typeof window.TVResolver.resolvePlayableTarget === 'function')
-            ? window.TVResolver.resolvePlayableTarget(ep.url)
+            ? window.TVResolver.resolvePlayableTarget(ep.url, {
+                movieTitle: session.movie ? session.movie.title : (session.directTitle || ''),
+                episodeName: ep.name || '',
+                episodeIndex: session.episodeIndex
+            })
             : Promise.resolve({ kind: 'video', url: ep.url });
 
         resolverPromise.then(function (target) {

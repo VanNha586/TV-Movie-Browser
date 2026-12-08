@@ -642,8 +642,10 @@ function fetchUpstream(targetUrl, options, redirectCount, callback) {
         reqHeaders[extraKeys[eh]] = extraHdrs[extraKeys[eh]];
     }
 
-    if (options.method && options.method !== 'GET' && options.method !== 'HEAD') {
+    if (options.sendOrigin || (options.method && options.method !== 'GET' && options.method !== 'HEAD')) {
         reqHeaders['Origin'] = originToUse;
+    }
+    if (options.method && options.method !== 'GET' && options.method !== 'HEAD') {
         if (options.contentType) {
             reqHeaders['Content-Type'] = options.contentType;
         }
@@ -797,6 +799,262 @@ function inferCatchAllUpstreamOrigin(req) {
         } catch (e) {}
     }
     return lastActiveTargetOrigin || '';
+}
+
+function findMpegTsSyncOffset(buf) {
+    if (!buf || buf.length < 188) return 0;
+    if (buf[0] === 0x47 && (buf.length < 189 || buf[188] === 0x47)) {
+        return 0;
+    }
+    if (buf.length >= 8) {
+        var boxTag = String.fromCharCode(buf[4], buf[5], buf[6], buf[7]);
+        if (
+            boxTag === 'ftyp' ||
+            boxTag === 'styp' ||
+            boxTag === 'moof' ||
+            boxTag === 'sidx' ||
+            boxTag === 'mdat' ||
+            boxTag === 'emsg'
+        ) {
+            return 0;
+        }
+    }
+    var maxScan = Math.min(buf.length - 188, 8192);
+    for (var i = 1; i <= maxScan; i++) {
+        if (buf[i] !== 0x47) continue;
+        if (i + 376 < buf.length) {
+            if (buf[i + 188] === 0x47 && buf[i + 376] === 0x47) {
+                return i;
+            }
+        } else if (i + 188 < buf.length) {
+            if (buf[i + 188] === 0x47) {
+                return i;
+            }
+        }
+    }
+    return 0;
+}
+
+function resolveHlsUriAgainstBase(basePlaylistUrl, rawUri) {
+    var trimmed = String(rawUri || '').trim();
+    if (!trimmed) return '';
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    try {
+        return urlMod.resolve(basePlaylistUrl, trimmed);
+    } catch (e) {
+        return trimmed;
+    }
+}
+
+function buildHlsProxyEndpoint(proxyOrigin, routePath, targetUrl, refererToPreserve) {
+    var out = proxyOrigin + routePath + '?url=' + encodeURIComponent(targetUrl);
+    if (refererToPreserve) {
+        out += '&referer=' + encodeURIComponent(refererToPreserve);
+    }
+    return out;
+}
+
+function rewriteHlsPlaylist(m3u8Text, basePlaylistUrl, proxyOrigin, refererToPreserve) {
+    if (!m3u8Text || typeof m3u8Text !== 'string') return '';
+    var lines = m3u8Text.split(/\r?\n/);
+    var outLines = [];
+    var expectVariantPlaylist = false;
+
+    for (var i = 0; i < lines.length; i++) {
+        var rawLine = lines[i];
+        var trimmed = rawLine.trim();
+        if (!trimmed) {
+            outLines.push(rawLine);
+            continue;
+        }
+
+        if (trimmed.charAt(0) === '#') {
+            var upperTag = trimmed.toUpperCase();
+            if (upperTag.indexOf('#EXT-X-STREAM-INF') === 0) {
+                expectVariantPlaylist = true;
+            }
+
+            if (trimmed.indexOf('URI="') !== -1) {
+                var isKeyOrMap = (upperTag.indexOf('#EXT-X-KEY') === 0 || upperTag.indexOf('#EXT-X-MAP') === 0);
+                var isSubMedia = (upperTag.indexOf('#EXT-X-MEDIA') === 0 && upperTag.indexOf('TYPE=SUBTITLES') !== -1);
+                var rewrittenTag = trimmed.replace(/URI="([^"]+)"/gi, function (fullMatch, uriVal) {
+                    var absAttrUri = resolveHlsUriAgainstBase(basePlaylistUrl, uriVal);
+                    if (!/^https?:\/\//i.test(absAttrUri)) return fullMatch;
+                    var attrRoute = '/hls.m3u8';
+                    if (isKeyOrMap || (isSubMedia && /\.vtt(\?|#|$)/i.test(absAttrUri))) {
+                        attrRoute = '/raw';
+                    }
+                    return 'URI="' + buildHlsProxyEndpoint(proxyOrigin, attrRoute, absAttrUri, refererToPreserve) + '"';
+                });
+                outLines.push(rewrittenTag);
+            } else {
+                outLines.push(trimmed);
+            }
+            continue;
+        }
+
+        var absUri = resolveHlsUriAgainstBase(basePlaylistUrl, trimmed);
+        var isPlaylistUri = expectVariantPlaylist || /\.m3u8(\?|#|$)/i.test(absUri);
+        expectVariantPlaylist = false;
+
+        if (!/^https?:\/\//i.test(absUri)) {
+            outLines.push(trimmed);
+            continue;
+        }
+
+        var route = isPlaylistUri ? '/hls.m3u8' : '/hls-seg.ts';
+        outLines.push(buildHlsProxyEndpoint(proxyOrigin, route, absUri, refererToPreserve));
+    }
+
+    return outLines.join('\n');
+}
+
+function handleHlsPlaylistRequest(req, res, targetUrl, customReferer, proxyOrigin) {
+    var parsedTarget = parseHttpUrl(targetUrl);
+    var effectiveRef = customReferer || (parsedTarget ? (parsedTarget.origin + '/') : '');
+
+    fetchUpstream(targetUrl, {
+        method: 'GET',
+        referer: effectiveRef,
+        sendOrigin: true,
+        accept: 'application/vnd.apple.mpegurl, application/x-mpegURL, text/plain, */*'
+    }, 0, function (err, upstreamRes, finalUrl) {
+        if (err || !upstreamRes) {
+            res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('HLS playlist upstream error: ' + String(err ? err.message : 'Unknown error'));
+            return;
+        }
+        var status = upstreamRes.statusCode || 200;
+        readDecompressedBuffer(upstreamRes, function (decErr, buf) {
+            if (decErr || !buf) {
+                res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+                res.end('HLS playlist decompression error');
+                return;
+            }
+            var rawText = buf.toString('utf8');
+            setCorsHeaders(res, req.headers['origin'], req.headers['access-control-request-headers']);
+            if (status >= 400 || rawText.indexOf('#EXTM3U') === -1) {
+                res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+                res.end(rawText, 'utf8');
+                return;
+            }
+            var rewritten = rewriteHlsPlaylist(rawText, finalUrl || targetUrl, proxyOrigin, effectiveRef);
+            res.writeHead(200, {
+                'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+                'Cache-Control': 'no-cache'
+            });
+            res.end(rewritten, 'utf8');
+        });
+    });
+}
+
+function handleHlsSegmentRequest(req, res, targetUrl, customReferer) {
+    var parsedTarget = parseHttpUrl(targetUrl);
+    var effectiveRef = customReferer || (parsedTarget ? (parsedTarget.origin + '/') : '');
+    var fwdHeaders = extractForwardableClientHeaders(req.headers);
+    var hasRangeRequest = !!(fwdHeaders['range'] || fwdHeaders['Range']);
+
+    fetchUpstream(targetUrl, {
+        method: 'GET',
+        referer: effectiveRef,
+        sendOrigin: true,
+        accept: '*/*',
+        extraHeaders: fwdHeaders
+    }, 0, function (err, upstreamRes) {
+        if (err || !upstreamRes) {
+            res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('HLS segment upstream error: ' + String(err ? err.message : 'Unknown error'));
+            return;
+        }
+
+        var status = upstreamRes.statusCode || 200;
+        var safeHeaders = stripFrameBlockingHeaders(upstreamRes.headers);
+        var headerKeys = Object.keys(safeHeaders);
+        for (var h = 0; h < headerKeys.length; h++) {
+            var hk = headerKeys[h];
+            if (hk.toLowerCase() === 'content-type') continue;
+            try {
+                res.setHeader(hk, safeHeaders[hk]);
+            } catch (e) {}
+        }
+        setCorsHeaders(res, req.headers['origin'], req.headers['access-control-request-headers']);
+
+        var enc = String(upstreamRes.headers['content-encoding'] || '').toLowerCase();
+        var stream = upstreamRes;
+        if (enc.indexOf('gzip') !== -1) {
+            stream = upstreamRes.pipe(zlib.createGunzip());
+        } else if (enc.indexOf('deflate') !== -1) {
+            stream = upstreamRes.pipe(zlib.createInflate());
+        }
+
+        if (status >= 400 || hasRangeRequest) {
+            if (upstreamRes.headers['content-type']) {
+                res.setHeader('Content-Type', upstreamRes.headers['content-type']);
+            }
+            res.writeHead(status);
+            stream.on('error', function () { res.end(); }).pipe(res);
+            return;
+        }
+
+        var headChunks = [];
+        var headBytes = 0;
+        var headerFlushed = false;
+        var INSPECT_BYTES = 8400;
+
+        function flushInspectedHead() {
+            if (headerFlushed) return;
+            headerFlushed = true;
+            var headBuf = headChunks.length > 0 ? Buffer.concat(headChunks) : null;
+            headChunks = [];
+            if (!headBuf || headBuf.length === 0) {
+                res.setHeader('Content-Type', upstreamRes.headers['content-type'] || 'video/mp2t');
+                res.writeHead(status);
+                return;
+            }
+            var tsOffset = findMpegTsSyncOffset(headBuf);
+            var outHead = tsOffset > 0 ? headBuf.slice(tsOffset) : headBuf;
+            var isTsPayload = outHead.length > 0 && outHead[0] === 0x47;
+            res.setHeader('Content-Type', isTsPayload ? 'video/mp2t' : (upstreamRes.headers['content-type'] || 'application/octet-stream'));
+            res.writeHead(status);
+            if (outHead.length > 0) {
+                res.write(outHead);
+            }
+        }
+
+        stream.on('data', function (chunk) {
+            if (!headerFlushed) {
+                headChunks.push(chunk);
+                headBytes += chunk.length;
+                if (headBytes >= INSPECT_BYTES) {
+                    flushInspectedHead();
+                }
+                return;
+            }
+            if (!res.write(chunk)) {
+                stream.pause();
+            }
+        });
+
+        res.on('drain', function () {
+            if (headerFlushed && typeof stream.resume === 'function') {
+                stream.resume();
+            }
+        });
+
+        stream.on('end', function () {
+            if (!headerFlushed) {
+                flushInspectedHead();
+            }
+            res.end();
+        });
+
+        stream.on('error', function () {
+            if (!headerFlushed) {
+                res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+            }
+            res.end();
+        });
+    });
 }
 
 function handleProxiedUpstreamRequest(req, res, targetUrl, customReferer, proxyOrigin, rewriteHtmlMode) {
@@ -1015,6 +1273,27 @@ function handleProxyHttpRequest(req, res, actualPort, runtimeMeta) {
         return;
     }
 
+    if (pathname === '/hls.m3u8' || pathname === '/hls' || pathname === '/hls-seg.ts' || pathname === '/hls-seg') {
+        var hlsTargetUrl = query.url ? String(query.url) : '';
+        var hlsReferer = query.referer ? String(query.referer) : '';
+        if (!hlsTargetUrl || !/^https?:\/\//i.test(hlsTargetUrl)) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ status: 'error', message: 'Missing or invalid HLS url query parameter' }));
+            return;
+        }
+        if (isSelfProxyTarget(hlsTargetUrl, actualPort)) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ status: 'error', message: 'Self-proxy loop blocked' }));
+            return;
+        }
+        if (pathname === '/hls.m3u8' || pathname === '/hls') {
+            handleHlsPlaylistRequest(req, res, hlsTargetUrl, hlsReferer, proxyOrigin);
+        } else {
+            handleHlsSegmentRequest(req, res, hlsTargetUrl, hlsReferer);
+        }
+        return;
+    }
+
     if (pathname === '/raw' || pathname === '/proxy') {
         var targetUrl = query.url ? String(query.url) : '';
         var customReferer = query.referer ? String(query.referer) : '';
@@ -1179,6 +1458,8 @@ module.exports = {
     resetOtaServiceHotpatch: resetOtaServiceHotpatch,
     getActiveOtaServiceVersion: getActiveOtaServiceVersion,
     rewriteProxiedHtml: rewriteProxiedHtml,
+    rewriteHlsPlaylist: rewriteHlsPlaylist,
+    findMpegTsSyncOffset: findMpegTsSyncOffset,
     stripFrameBlockingHeaders: stripFrameBlockingHeaders,
     // Samsung Tizen Web Service standard lifecycle callbacks
     onStart: function () {

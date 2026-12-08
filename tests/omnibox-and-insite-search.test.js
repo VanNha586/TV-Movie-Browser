@@ -523,6 +523,61 @@ async function runBrowserOmniboxVsInSiteDomTests() {
                 }
             });
         }
+        if (url === 'https://vsmov.com/api/phim/pho-son-hai' || url.indexOf('vsmov.com/api/tim-kiem') !== -1) {
+            if (url.indexOf('tim-kiem') !== -1) {
+                return Promise.resolve({
+                    ok: true,
+                    status: 200,
+                    json: function () {
+                        return Promise.resolve({
+                            items: [{ name: 'Phó Sơn Hải', origin_name: 'The Journey Of Legend', slug: 'pho-son-hai', year: 2025, lang: 'Vietsub + Thuyết minh' }]
+                        });
+                    }
+                });
+            }
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                json: function () {
+                    return Promise.resolve({
+                        movie: {
+                            name: 'Phó Sơn Hải',
+                            origin_name: 'The Journey Of Legend',
+                            slug: 'pho-son-hai',
+                            year: 2025,
+                            lang: 'Vietsub + Thuyết minh'
+                        },
+                        episodes: [
+                            {
+                                server_name: 'Vietsub\r\n                        #1',
+                                server_data: [
+                                    { name: '1', slug: 'tap-1', link_embed: 'https://v1.streamvsmov.com/video/ea70786a-7516-448c-a5c1-687d0248abe4' }
+                                ]
+                            },
+                            {
+                                server_name: 'Thuyết minh #1',
+                                server_data: [
+                                    { name: '1', slug: 'tap-1', link_embed: 'https://v2.streamvsmov.com/video/74b512a1-b28c-4c0a-8626-372f2cd321c9' }
+                                ]
+                            }
+                        ]
+                    });
+                }
+            });
+        }
+        if (url.indexOf('streamvsmov.com%2Fvideo%2F74b512a1') !== -1 || url.indexOf('streamvsmov.com/video/74b512a1') !== -1) {
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                text: function () {
+                    return Promise.resolve(
+                        '<html><body><script>' +
+                        'const playerOptions = { enableSignedUrl: true, signedMasterUrl: "https://v2.streamvsmov.com/stream/74b512a1-b28c-4c0a-8626-372f2cd321c9/master.m3u8?expires=1796799999&signature=8487ab71" };' +
+                        '</script></body></html>'
+                    );
+                }
+            });
+        }
         if (url === 'https://phim.nguonc.com/api/film/pho-son-hai') {
             return Promise.resolve({
                 ok: true,
@@ -535,12 +590,6 @@ async function runBrowserOmniboxVsInSiteDomTests() {
                             slug: 'pho-son-hai',
                             language: 'Vietsub + Thuyết Minh',
                             episodes: [
-                                {
-                                    server_name: 'Vietsub #1',
-                                    items: [
-                                        { name: '1', slug: 'tap-1', embed: 'https://embed12.streamc.xyz/embed.php?hash=c52b04' }
-                                    ]
-                                },
                                 {
                                     server_name: 'Thuyết minh #1',
                                     items: [
@@ -645,18 +694,35 @@ async function runBrowserOmniboxVsInSiteDomTests() {
     var scrollAreaRule = cssRaw.match(/\.tv-scroll-area\s*\{[^}]+\}/);
     assert.ok(scrollAreaRule && !/scroll-behavior:\s*smooth/.test(scrollAreaRule[0]), '.tv-scroll-area must use instant scroll-behavior: auto on TV');
 
-    // 5. Multi-source server merge (PhimAPI + Nguồn C): restores missing "Thuyết Minh" server for Phó Sơn Hải!
+    // 5. Multi-source direct .m3u8 HLS server merge (PhimAPI + Phim4K/VSMOV): restores playable "Thuyết Minh" HLS server & rejects broken streamc.xyz iframes!
     var mergedDetail = await global.TVResolver.fetchMovieDetail('pho-son-hai');
     assert.ok(mergedDetail, 'fetchMovieDetail("pho-son-hai") must return merged movie detail');
-    assert.strictEqual(mergedDetail.servers.length, 3, 'Must merge PhimAPI Vietsub + Nguồn C Thuyết Minh + Nguồn C Backup Vietsub');
+    assert.strictEqual(mergedDetail.servers.length, 3, 'Must merge PhimAPI Vietsub + VSMOV Thuyết Minh + VSMOV Backup Vietsub (and ignore broken streamc.xyz embeds)');
     assert.strictEqual(mergedDetail.servers[0].serverName, 'Vietsub');
-    assert.strictEqual(mergedDetail.servers[1].serverName, 'Thuyết Minh (Nguồn C)', 'Missing Thuyết Minh audio track must appear right at Server #2');
+    assert.strictEqual(mergedDetail.servers[1].serverName, 'Thuyết Minh', 'Missing Thuyết Minh audio track must appear cleanly at Server #2');
+    assert.strictEqual(mergedDetail.servers[2].serverName, 'Vietsub (Dự phòng 4K)');
     assert.strictEqual(mergedDetail.servers[1].episodes[0].name, 'Tập 01');
     assert.strictEqual(global.TVResolver.pickBestServerIndex(mergedDetail.servers, 'thuyet-minh'), 1);
 
     var resolvedTmTarget = await global.TVResolver.resolvePlayableTarget(mergedDetail.servers[1].episodes[0].url);
-    assert.strictEqual(resolvedTmTarget.kind, 'embed', 'embed:// Nguồn C stream must resolve to TVPlayer embed engine');
-    assert.strictEqual(resolvedTmTarget.url, 'https://embed13.streamc.xyz/embed.php?hash=67f5f3');
+    assert.strictEqual(resolvedTmTarget.kind, 'video', 'vsmov:// Thuyết Minh stream must resolve to native HLS video engine (NOT a broken iframe!)');
+    assert.ok(
+        resolvedTmTarget.url.indexOf('http://127.0.0.1:8123/hls.m3u8?url=') === 0 &&
+        /\.m3u8(\?|#|$)/i.test(resolvedTmTarget.url),
+        'Resolved HLS URL must use /hls.m3u8 relay so both Samsung AVPlay and Hls.js detect .m3u8 and strip PNG disguise headers'
+    );
+    assert.ok(
+        resolvedTmTarget.rawStreamUrl.indexOf('master.m3u8?expires=1796799999&signature=8487ab71') !== -1,
+        'Resolver must extract signedMasterUrl from VSMOV player page'
+    );
+
+    // 6. Self-healing recovery for legacy saved broken `streamc.xyz` items in Tủ phim
+    var healedStreamC = await global.TVResolver.resolvePlayableTarget(
+        'embed://https://embed13.streamc.xyz/embed.php?hash=67f5f3',
+        { movieTitle: 'Phó Sơn Hải (Thuyết Minh (Nguồn C))', episodeName: 'Tập 01', episodeIndex: 0 }
+    );
+    assert.strictEqual(healedStreamC.kind, 'video', 'Legacy saved streamc.xyz Thuyết Minh episode must automatically self-heal to playable HLS video stream');
+    assert.ok(healedStreamC.url.indexOf('http://127.0.0.1:8123/hls.m3u8?url=') === 0);
 }
 
 (async function main() {
