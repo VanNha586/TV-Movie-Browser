@@ -77,6 +77,13 @@
         });
     }
 
+    function pingProxyHealthOnce() {
+        return fetchWithTimeout(LOCAL_PROXY_BASE + '/health', {}, 1500)
+            .then(function (r) { return r.json(); })
+            .then(function (j) { return !!(j && j.status === 'ok'); })
+            .catch(function () { return false; });
+    }
+
     function ensureProxyReady(force) {
         var now = Date.now();
         if (!force && proxyReady && (now - lastProxyCheckTs) < 15000) {
@@ -86,18 +93,39 @@
             return proxyCheckPromise;
         }
         lastProxyCheckTs = now;
-        proxyCheckPromise = fetchWithTimeout(LOCAL_PROXY_BASE + '/health', {}, 1500)
-            .then(function (r) { return r.json(); })
-            .then(function (j) {
-                proxyReady = !!(j && j.status === 'ok');
+        proxyCheckPromise = pingProxyHealthOnce().then(function (ok) {
+            if (ok) {
+                proxyReady = true;
                 proxyCheckPromise = null;
-                return proxyReady;
-            })
-            .catch(function () {
-                proxyReady = false;
-                proxyCheckPromise = null;
-                return false;
-            });
+                return true;
+            }
+            // On Samsung Tizen TV, <tizen:service> Node.js process may take ~1-2s to boot; trigger & retry
+            var isTizenEnv = !!(window.tizen && window.tizen.application);
+            if (isTizenEnv) {
+                launchTizenBackgroundService();
+            }
+            var maxRetries = isTizenEnv ? 4 : 1;
+            var attempt = 0;
+            function retryLoop() {
+                if (attempt >= maxRetries) {
+                    proxyReady = false;
+                    proxyCheckPromise = null;
+                    return Promise.resolve(false);
+                }
+                attempt++;
+                return new Promise(function (resolve) {
+                    setTimeout(resolve, isTizenEnv ? 450 : 200);
+                }).then(pingProxyHealthOnce).then(function (retryOk) {
+                    if (retryOk) {
+                        proxyReady = true;
+                        proxyCheckPromise = null;
+                        return true;
+                    }
+                    return retryLoop();
+                });
+            }
+            return retryLoop();
+        });
         return proxyCheckPromise;
     }
 

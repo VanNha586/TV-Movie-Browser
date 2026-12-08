@@ -1031,46 +1031,60 @@
         var surface = showPortalSurface();
         if (!surface) return;
         var host = getHostname(url);
+        var isPcMode = !window.tizen;
 
-        document.getElementById('browser-status-msg').textContent =
-            'Cổng Mở Web Trực Tiếp: "' + host + '" chặn khung nhúng iframe (X-Frame-Options) — bấm "Mở Trực Tiếp Cửa Sổ Độc Lập" để truy cập bình thường.';
+        document.getElementById('browser-status-msg').textContent = isPcMode
+            ? ('Chưa bật dịch vụ Local Proxy (127.0.0.1:8123) trên máy tính — hãy chạy file start-pc-proxy.bat rồi bấm "Thử lại qua Local Proxy", hoặc mở cửa sổ riêng.')
+            : ('Đang khởi động dịch vụ Local Proxy ngầm trên TV cho "' + host + '" — bấm "Thử lại qua Local Proxy" để mở ngay trong ứng dụng.');
 
         surface.innerHTML =
             '<div class="gateway-card">' +
                 '<div class="gateway-icon">' + SVG_ICONS.tv + '</div>' +
                 '<h2 style="font-size:26px;font-weight:800;">Mở Website: ' + escHtml(host) + '</h2>' +
-                '<p style="color:#CBD5E1;font-size:16px;max-width:580px;line-height:1.55;">' +
-                    'Trang <strong>' + escHtml(host) + '</strong> sử dụng cơ chế bảo mật <code>X-Frame-Options</code> nên không cho phép nhúng bên trong khung con (sẽ gây lỗi <em>từ chối kết nối</em> nếu dùng iframe). ' +
-                    'Hãy bấm nút bên dưới để mở trực tiếp trên cửa sổ trình duyệt độc lập hoặc xem ngay Kho Phim HLS tích hợp sẵn:' +
+                '<p style="color:#CBD5E1;font-size:16px;max-width:620px;line-height:1.55;">' +
+                    'Trang <strong>' + escHtml(host) + '</strong> chặn nhúng trực tiếp bằng <code>X-Frame-Options</code>. ' +
+                    (isPcMode
+                        ? 'Trên máy tính (PC), hãy mở file <code>start-pc-proxy.bat</code> trong thư mục dự án rồi bấm <strong>Thử lại qua Local Proxy</strong> để xem ngay trong khung (trên TV Samsung dịch vụ này tự chạy ngầm trong gói <code>.wgt</code>):'
+                        : 'Dịch vụ <strong>Local Proxy</strong> trên TV giúp gỡ chặn <code>X-Frame-Options</code> để xem ngay trong ứng dụng. Bấm nút bên dưới để kết nối lại hoặc mở trên trình duyệt độc lập:') +
                 '</p>' +
                 '<div class="gateway-actions" data-focus-row="gateway-cta">' +
-                    '<button type="button" id="btn-gw-open-direct" class="btn-primary" data-focusable="true">' +
+                    '<button type="button" id="btn-gw-retry-proxy" class="btn-primary" data-focusable="true">' +
+                        '<span class="btn-icon">' + SVG_ICONS.refresh + '</span>' +
+                        '<span>Thử lại qua Local Proxy (Trong App)</span>' +
+                    '</button>' +
+                    '<button type="button" id="btn-gw-open-direct" class="btn-accent-outline" data-focusable="true">' +
                         '<span class="btn-icon">' + SVG_ICONS.compass + '</span>' +
-                        '<span>Mở Trực Tiếp ' + escHtml(host) + ' (Không bị chặn)</span>' +
+                        '<span>Mở Cửa Sổ Trình Duyệt Riêng</span>' +
                     '</button>' +
-                    '<button type="button" id="btn-gw-back-portal" class="btn-accent-outline" data-focusable="true">' +
+                    '<button type="button" id="btn-gw-back-portal" class="btn-ghost" data-focusable="true">' +
                         '<span class="btn-icon">' + SVG_ICONS.flame + '</span>' +
-                        '<span>Xem Kho Phim HLS Trong App</span>' +
-                    '</button>' +
-                    '<button type="button" id="btn-gw-force-iframe" class="btn-ghost" data-focusable="true">' +
-                        '<span>Thử nhúng Khung Iframe</span>' +
+                        '<span>Kho Phim HLS Trong App</span>' +
                     '</button>' +
                 '</div>' +
             '</div>';
 
-        var openDirectBtn = document.getElementById('btn-gw-open-direct');
-        openDirectBtn.addEventListener('click', function () {
+        var retryProxyBtn = document.getElementById('btn-gw-retry-proxy');
+        retryProxyBtn.addEventListener('click', function () {
+            if (window.TVResolver && window.TVResolver.launchTizenBackgroundService) {
+                window.TVResolver.launchTizenBackgroundService();
+            }
+            window.TVResolver.ensureProxyReady(true).then(function (ok) {
+                if (ok) {
+                    navigateBrowserTo(url, false, 'proxy-web');
+                } else {
+                    showToast(isPcMode ? 'Chưa thấy Proxy ở cổng 8123 — hãy chạy start-pc-proxy.bat!' : 'Proxy đang khởi động, vui lòng thử lại sau 1 giây.');
+                }
+            });
+        });
+        document.getElementById('btn-gw-open-direct').addEventListener('click', function () {
             window.TVResolver.openWithoutIframe(url, 'samsung-browser');
         });
         document.getElementById('btn-gw-back-portal').addEventListener('click', function () {
             navigateBrowserTo('portal://phim-moi', true);
         });
-        document.getElementById('btn-gw-force-iframe').addEventListener('click', function () {
-            navigateBrowserTo(url, false, true);
-        });
 
         if (currentView === 'browser' && !modalOpen && !window.TVPlayer.isOpen()) {
-            window.TVRemote.setFocus(openDirectBtn);
+            window.TVRemote.setFocus(retryProxyBtn);
         }
     }
 

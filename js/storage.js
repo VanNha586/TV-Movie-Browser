@@ -92,23 +92,23 @@
                 },
                 {
                     id: 'web_fpt',
-                    name: 'FPT Play Web (Mở cửa sổ riêng)',
+                    name: 'FPT Play Web',
                     url: 'https://fptplay.vn',
                     icon: 'tv',
                     color: '#F97316',
                     favorite: false,
-                    note: 'Mở trên Trình duyệt độc lập (do trang chặn khung nhúng iframe)',
+                    note: 'Mở trực tiếp trong ứng dụng qua Local Proxy & Chuột ảo TV',
                     createdAt: now - 86400000 * 3,
                     lastVisitedAt: 0
                 },
                 {
                     id: 'web_tv360',
-                    name: 'TV360 Giải Trí (Mở cửa sổ riêng)',
+                    name: 'TV360 Giải Trí',
                     url: 'https://tv360.vn',
                     icon: 'play',
                     color: '#0EA5E9',
                     favorite: false,
-                    note: 'Mở trên Trình duyệt độc lập (do trang chặn khung nhúng iframe)',
+                    note: 'Mở trực tiếp trong ứng dụng qua Local Proxy & Chuột ảo TV',
                     createdAt: now - 86400000 * 2,
                     lastVisitedAt: 0
                 }
@@ -357,6 +357,15 @@
                 websites.splice(1, 0, base.websites[1]);
             }
         }
+        websites = websites.map(function (w) {
+            if (w && (w.id === 'web_tv360' || w.id === 'web_fpt') && /\(Mở cửa sổ riêng\)/.test(w.name || '')) {
+                return Object.assign({}, w, {
+                    name: String(w.name).replace(/\s*\(Mở cửa sổ riêng\)/, ''),
+                    note: 'Mở trực tiếp trong ứng dụng qua Local Proxy & Chuột ảo TV'
+                });
+            }
+            return w;
+        });
 
         return {
             version: 3,

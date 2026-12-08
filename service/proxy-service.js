@@ -2,15 +2,18 @@
 
 /**
  * TV Movie Browser — Local Background HTTP Proxy & Source Relay Service
- * Runs both:
- *  1) Inside Samsung Tizen TV as a <tizen:service> (Node.js background service on 127.0.0.1:8123)
- *  2) On Windows/macOS/Linux PC via `node service/proxy-service.js` for desktop browser testing
+ * Compatible with BOTH:
+ *  1) Samsung Tizen TV <tizen:service> embedded runtime (Node.js 4.4.3+ through modern Node)
+ *  2) Windows/macOS/Linux PC via `node service/proxy-service.js` (Node 12/18/20/26+)
  *
  * Capabilities:
  *  - GET /health             -> Health check JSON
  *  - ALL /raw?url=...        -> CORS-enabled raw HTTP/HTTPS relay with custom Referer/Origin support
  *  - GET /proxy?url=...      -> HTML Reverse Proxy that strips X-Frame-Options & CSP frame-ancestors,
- *                               injects <base href>, XHR/fetch/iframe proxy hooks, and Virtual TV Cursor bridge
+ *                               neutralizes HTTP->HTTPS localhost suicide redirects (e.g. tv360.vn),
+ *                               patches History pushState/replaceState for Next.js/React SPAs with <base href>,
+ *                               injects XHR/fetch/iframe proxy hooks, and Virtual TV Cursor + Embed Player bridge
+ *  - ALL /<catch-all>        -> Automatically proxies root-relative SPA assets/API calls using Referer/active origin
  */
 
 var http = require('http');
@@ -22,12 +25,76 @@ var DEFAULT_PORT = 8123;
 var DEFAULT_UA = 'Mozilla/5.0 (SMART-TV; LINUX; Tizen 8.0) AppleWebKit/537.36 (KHTML, like Gecko) 108.0.5359.1/8.0 TV Safari/537.36';
 
 var serverInstance = null;
+var lastActiveTargetOrigin = '';
 
-function setCorsHeaders(res) {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS, HEAD');
+function cloneOptionsWith(base, overrides) {
+    var out = {};
+    var i;
+    var k;
+    var bKeys = Object.keys(base || {});
+    for (i = 0; i < bKeys.length; i++) {
+        k = bKeys[i];
+        out[k] = base[k];
+    }
+    var oKeys = Object.keys(overrides || {});
+    for (i = 0; i < oKeys.length; i++) {
+        k = oKeys[i];
+        out[k] = overrides[k];
+    }
+    return out;
+}
+
+function parseHttpUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    var p;
+    try {
+        p = urlMod.parse(rawUrl, true);
+    } catch (e) {
+        return null;
+    }
+    if (!p || (p.protocol !== 'http:' && p.protocol !== 'https:') || !p.hostname) {
+        return null;
+    }
+    var origin = p.protocol + '//' + p.host;
+    var pathname = p.pathname || '/';
+    var search = p.search || '';
+    return {
+        protocol: p.protocol,
+        hostname: p.hostname,
+        host: p.host,
+        port: p.port ? parseInt(p.port, 10) : (p.protocol === 'https:' ? 443 : 80),
+        pathname: pathname,
+        search: search,
+        path: pathname + search,
+        origin: origin,
+        href: origin + pathname + search,
+        query: p.query || {}
+    };
+}
+
+function setCorsHeaders(res, reqOrigin) {
+    res.setHeader('Access-Control-Allow-Origin', reqOrigin || '*');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD');
     res.setHeader('Access-Control-Allow-Headers', '*');
     res.setHeader('Access-Control-Expose-Headers', '*');
+}
+
+function sanitizeSetCookie(cookieVal) {
+    function cleanOne(c) {
+        return String(c || '')
+            .replace(/;\s*Domain=[^;]*/gi, '')
+            .replace(/;\s*Secure/gi, '')
+            .replace(/;\s*SameSite=None/gi, '; SameSite=Lax');
+    }
+    if (Array.isArray(cookieVal)) {
+        var arr = [];
+        for (var i = 0; i < cookieVal.length; i++) {
+            arr.push(cleanOne(cookieVal[i]));
+        }
+        return arr;
+    }
+    return cleanOne(cookieVal);
 }
 
 function stripFrameBlockingHeaders(headers) {
@@ -41,14 +108,21 @@ function stripFrameBlockingHeaders(headers) {
             lower === 'content-security-policy' ||
             lower === 'content-security-policy-report-only' ||
             lower === 'x-content-security-policy' ||
+            lower === 'x-webkit-csp' ||
             lower === 'cross-origin-embedder-policy' ||
             lower === 'cross-origin-opener-policy' ||
             lower === 'cross-origin-resource-policy' ||
+            lower === 'strict-transport-security' ||
             lower === 'content-encoding' ||
             lower === 'content-length' ||
             lower === 'transfer-encoding' ||
-            lower === 'connection'
+            lower === 'connection' ||
+            lower === 'alt-svc'
         ) {
+            continue;
+        }
+        if (lower === 'set-cookie') {
+            clean[k] = sanitizeSetCookie(headers[k]);
             continue;
         }
         clean[k] = headers[k];
@@ -65,12 +139,26 @@ function buildInjectedBridgeScript(targetUrl, proxyOrigin) {
         'var TARGET_URL=' + safeTarget + ';' +
         'var PROXY_ORIGIN=' + safeProxy + ';' +
         'var TARGET_ORIGIN="";' +
-        'try{TARGET_ORIGIN=new URL(TARGET_URL).origin;}catch(e){}' +
-        'function toAbs(u){try{return new URL(u,TARGET_URL).href;}catch(e){return u;}}' +
+        'try{var tu=new URL(TARGET_URL);TARGET_ORIGIN=tu.origin;}catch(e){}' +
+        'function isAlreadyProxied(s){' +
+            'return s.indexOf(PROXY_ORIGIN+"/raw?")===0||s.indexOf(PROXY_ORIGIN+"/proxy?")===0||s.indexOf(PROXY_ORIGIN+"/health")===0;' +
+        '}' +
+        'function toAbs(u){' +
+            'if(!u)return u;' +
+            'var s=String(u);' +
+            'if(isAlreadyProxied(s))return s;' +
+            'if(s.indexOf(PROXY_ORIGIN+"/")===0&&TARGET_ORIGIN){' +
+                'return TARGET_ORIGIN+s.slice(PROXY_ORIGIN.length);' +
+            '}' +
+            'if(/^https?:\\/\\/127\\.0\\.0\\.1:\\d+\\//i.test(s)&&TARGET_ORIGIN){' +
+                'return s.replace(/^https?:\\/\\/127\\.0\\.0\\.1:\\d+/i,TARGET_ORIGIN);' +
+            '}' +
+            'try{return new URL(s,TARGET_URL).href;}catch(e){return s;}' +
+        '}' +
         'function shouldRawProxy(abs){' +
             'if(!abs||!/^https?:\\/\\//i.test(abs))return false;' +
-            'if(abs.indexOf(PROXY_ORIGIN)===0)return false;' +
-            'if(/\\.(png|jpe?g|gif|webp|svg|ico|woff2?|ttf|css)(\\?|$)/i.test(abs))return false;' +
+            'if(isAlreadyProxied(abs))return false;' +
+            'if(/\\.(png|jpe?g|gif|webp|svg|ico|woff2?|ttf|eot|css)(\\?|$)/i.test(abs))return false;' +
             'return true;' +
         '}' +
         'function wrapRaw(u){' +
@@ -80,10 +168,34 @@ function buildInjectedBridgeScript(targetUrl, proxyOrigin) {
         '}' +
         'function wrapFrame(u){' +
             'var abs=toAbs(u);' +
-            'if(!abs||!/^https?:\\/\\//i.test(abs)||abs.indexOf(PROXY_ORIGIN)===0)return u;' +
+            'if(!abs||!/^https?:\\/\\//i.test(abs)||isAlreadyProxied(abs))return u;' +
             'return PROXY_ORIGIN+"/proxy?url="+encodeURIComponent(abs)+"&referer="+encodeURIComponent(TARGET_URL);' +
         '}' +
-        // 1. Hook fetch() so cross-origin AJAX (e.g. Halim player.php / StreamFree API) avoids CORS
+        // 0. Patch History pushState & replaceState so Next.js / React / Vue SPAs (e.g. tv360.vn) never throw cross-origin SecurityError due to <base href>!
+        'if(window.history){' +
+            '["pushState","replaceState"].forEach(function(fn){' +
+                'var orig=window.history[fn];' +
+                'if(typeof orig!=="function")return;' +
+                'window.history[fn]=function(state,title,url){' +
+                    'var safeUrl=PROXY_ORIGIN+window.location.pathname+window.location.search;' +
+                    'if(url!==undefined&&url!==null&&String(url)!==""){' +
+                        'var rawStr=String(url);' +
+                        'if(isAlreadyProxied(rawStr)){' +
+                            'safeUrl=rawStr;' +
+                        '}else{' +
+                            'var abs=toAbs(rawStr);' +
+                            'if(abs&&/^https?:\\/\\//i.test(abs)){' +
+                                'TARGET_URL=abs;' +
+                                'safeUrl=PROXY_ORIGIN+"/proxy?url="+encodeURIComponent(abs)+"&referer="+encodeURIComponent(TARGET_ORIGIN+"/");' +
+                                'try{window.parent.postMessage({type:"tv-proxy-navigated",url:abs},"*");}catch(e){}' +
+                            '}' +
+                        '}' +
+                    '}' +
+                    'try{return orig.call(this,state,title,safeUrl);}catch(err){return;}' +
+                '};' +
+            '});' +
+        '}' +
+        // 1. Hook fetch() so cross-origin AJAX (Halim player.php, StreamFree, TV360 API, Next.js _next/data) avoids CORS
         'if(window.fetch){' +
             'var origFetch=window.fetch;' +
             'window.fetch=function(input,init){' +
@@ -94,7 +206,7 @@ function buildInjectedBridgeScript(targetUrl, proxyOrigin) {
                 'return origFetch.call(this,input,init);' +
             '};' +
         '}' +
-        // 2. Hook XMLHttpRequest.open (jQuery.ajax, HLS/JWPlayer XHR loaders)
+        // 2. Hook XMLHttpRequest.open (jQuery.ajax, Axios, HLS/JWPlayer XHR loaders)
         'if(window.XMLHttpRequest){' +
             'var origOpen=XMLHttpRequest.prototype.open;' +
             'XMLHttpRequest.prototype.open=function(method,url){' +
@@ -109,7 +221,7 @@ function buildInjectedBridgeScript(targetUrl, proxyOrigin) {
             'var frames=root.querySelectorAll("iframe[src]");' +
             'for(var i=0;i<frames.length;i++){' +
                 'var s=frames[i].getAttribute("src");' +
-                'if(s&&s!=="about:blank"&&s.indexOf(PROXY_ORIGIN)!==0&&!/^javascript:/i.test(s)){' +
+                'if(s&&s!=="about:blank"&&!isAlreadyProxied(s)&&!/^javascript:/i.test(s)&&!/^blob:/i.test(s)){' +
                     'frames[i].setAttribute("src",wrapFrame(s));' +
                 '}' +
             '}' +
@@ -119,7 +231,7 @@ function buildInjectedBridgeScript(targetUrl, proxyOrigin) {
             'mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["src"]});' +
         '}' +
         'document.addEventListener("DOMContentLoaded",function(){patchIframes(document);});' +
-        // 4. Intercept link clicks so top-level browsing stays inside proxy iframe cleanly
+        // 4. Intercept plain link clicks (only when default wasn't already handled by SPA router, or for full navigations)
         'document.addEventListener("click",function(e){' +
             'var a=e.target&&e.target.closest?e.target.closest("a[href]"):null;' +
             'if(!a)return;' +
@@ -145,7 +257,7 @@ function buildInjectedBridgeScript(targetUrl, proxyOrigin) {
                 'if(el!==lastHoverEl){' +
                     'if(lastHoverEl&&lastHoverEl.style){try{lastHoverEl.style.outline="";}catch(err){}}' +
                     'lastHoverEl=el;' +
-                    'var clickable=el&&el.closest?el.closest("a,button,input,[onclick],.halim-btn,.get-eps,video"):null;' +
+                    'var clickable=el&&el.closest?el.closest("a,button,input,[role=button],[onclick],.halim-btn,.get-eps,video"):null;' +
                     'if(clickable&&clickable.style){lastHoverEl=clickable;try{clickable.style.outline="2px solid #E11D48";}catch(err){}}' +
                 '}' +
             '}else if(d.type==="tv-cursor-click"){' +
@@ -211,19 +323,34 @@ function buildInjectedBridgeScript(targetUrl, proxyOrigin) {
     );
 }
 
-function rewriteProxiedHtml(html, finalTargetUrl, proxyOrigin) {
-    var baseTag = '<base href="' + finalTargetUrl.replace(/"/g, '&quot;') + '" />';
-    var bridge = buildInjectedBridgeScript(finalTargetUrl, proxyOrigin);
+function normalizeBaseHref(targetUrl) {
+    var p = parseHttpUrl(targetUrl);
+    if (!p) return targetUrl;
+    return p.href;
+}
 
-    // Neutralize basic anti-iframe top checks (`window.top !== window.self`) without breaking page logic
+function rewriteProxiedHtml(html, finalTargetUrl, proxyOrigin) {
+    var normalizedBase = normalizeBaseHref(finalTargetUrl);
+    var baseTag = '<base href="' + normalizedBase.replace(/"/g, '&quot;') + '" />';
+    var bridge = buildInjectedBridgeScript(normalizedBase, proxyOrigin);
+
+    // 1. Neutralize anti-iframe top checks (`window.top !== window.self`)
+    // 2. Neutralize HTTP -> HTTPS force-upgrade checks (`window.location.protocol === "http:"` used by tv360.vn!)
+    //    so pages served from http://127.0.0.1:8123 never redirect to https://127.0.0.1:8123 (ERR_SSL_PROTOCOL_ERROR)
+    // 3. Strip inline <meta http-equiv="Content-Security-Policy"> & <meta http-equiv="X-Frame-Options"> tags
     var adjusted = String(html)
+        .replace(/<meta[^>]+http-equiv=(["'])(?:content-security-policy|x-frame-options)\1[^>]*>/gi, '')
         .replace(/window\.top\s*!==?\s*window\.self/g, 'false')
         .replace(/top\s*!==?\s*self/g, 'false')
-        .replace(/self\s*!==?\s*top/g, 'false');
+        .replace(/self\s*!==?\s*top/g, 'false')
+        .replace(/(?:window\.|document\.)?location\.protocol\s*===?\s*(["'])http:\1/g, 'false')
+        .replace(/(["'])http:\1\s*===?\s*(?:window\.|document\.)?location\.protocol/g, 'false')
+        .replace(/(?:window\.|document\.)?location\.protocol\s*!==?\s*(["'])https:\1/g, 'false')
+        .replace(/(["'])https:\1\s*!==?\s*(?:window\.|document\.)?location\.protocol/g, 'false');
 
     // Rewrite static `<iframe src="https://...">` attributes already in server HTML
     adjusted = adjusted.replace(/<iframe([^>]*?)\ssrc=(["'])(https?:\/\/[^"']+)\2/gi, function (full, attrs, quote, srcUrl) {
-        var wrapped = proxyOrigin + '/proxy?url=' + encodeURIComponent(srcUrl) + '&referer=' + encodeURIComponent(finalTargetUrl);
+        var wrapped = proxyOrigin + '/proxy?url=' + encodeURIComponent(srcUrl) + '&referer=' + encodeURIComponent(normalizedBase);
         return '<iframe' + attrs + ' src=' + quote + wrapped + quote;
     });
 
@@ -242,10 +369,8 @@ function fetchUpstream(targetUrl, options, redirectCount, callback) {
         return;
     }
 
-    var parsed;
-    try {
-        parsed = new urlMod.URL(targetUrl);
-    } catch (e) {
+    var parsed = parseHttpUrl(targetUrl);
+    if (!parsed) {
         callback(new Error('Invalid target URL: ' + targetUrl));
         return;
     }
@@ -253,15 +378,12 @@ function fetchUpstream(targetUrl, options, redirectCount, callback) {
     var isHttps = parsed.protocol === 'https:';
     var transport = isHttps ? https : http;
 
-    var refererToUse = options.referer || (parsed.protocol + '//' + parsed.host + '/');
-    var originToUse = '';
-    try {
-        originToUse = new urlMod.URL(refererToUse).origin;
-    } catch (e) {
-        originToUse = parsed.protocol + '//' + parsed.host;
-    }
+    var refererToUse = options.referer || (parsed.origin + '/');
+    var parsedRef = parseHttpUrl(refererToUse);
+    var originToUse = parsedRef ? parsedRef.origin : parsed.origin;
 
     var reqHeaders = {
+        'Host': parsed.host,
         'User-Agent': options.userAgent || DEFAULT_UA,
         'Accept': options.accept || '*/*',
         'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
@@ -282,13 +404,20 @@ function fetchUpstream(targetUrl, options, redirectCount, callback) {
     var reqOpts = {
         protocol: parsed.protocol,
         hostname: parsed.hostname,
-        port: parsed.port || (isHttps ? 443 : 80),
-        path: parsed.pathname + parsed.search,
+        servername: parsed.hostname,
+        port: parsed.port,
+        path: parsed.path,
         method: options.method || 'GET',
         headers: reqHeaders,
-        timeout: 18000,
         rejectUnauthorized: false
     };
+
+    var finished = false;
+    function doneOnce(err, res, finalUrl) {
+        if (finished) return;
+        finished = true;
+        callback(err, res, finalUrl);
+    }
 
     var upstreamReq = transport.request(reqOpts, function (upstreamRes) {
         var status = upstreamRes.statusCode || 200;
@@ -297,24 +426,36 @@ function fetchUpstream(targetUrl, options, redirectCount, callback) {
             upstreamRes.resume();
             var redirectedUrl;
             try {
-                redirectedUrl = new urlMod.URL(loc, targetUrl).href;
+                redirectedUrl = urlMod.resolve(parsed.href, loc);
             } catch (e) {
                 redirectedUrl = loc;
             }
             var nextMethod = status === 303 ? 'GET' : (options.method || 'GET');
-            fetchUpstream(redirectedUrl, Object.assign({}, options, { method: nextMethod, body: status === 303 ? null : options.body }), redirectCount + 1, callback);
+            var nextOpts = cloneOptionsWith(options, {
+                method: nextMethod,
+                body: status === 303 ? null : options.body
+            });
+            finished = true;
+            fetchUpstream(redirectedUrl, nextOpts, redirectCount + 1, callback);
             return;
         }
 
-        callback(null, upstreamRes, targetUrl);
+        doneOnce(null, upstreamRes, parsed.href);
     });
 
-    upstreamReq.on('timeout', function () {
-        upstreamReq.destroy(new Error('Upstream request timed out'));
-    });
+    if (typeof upstreamReq.setTimeout === 'function') {
+        upstreamReq.setTimeout(18000, function () {
+            if (typeof upstreamReq.abort === 'function') {
+                upstreamReq.abort();
+            } else if (typeof upstreamReq.destroy === 'function') {
+                upstreamReq.destroy();
+            }
+            doneOnce(new Error('Upstream request timed out'));
+        });
+    }
 
     upstreamReq.on('error', function (err) {
-        callback(err);
+        doneOnce(err);
     });
 
     if (options.body && options.body.length > 0) {
@@ -333,11 +474,16 @@ function readDecompressedBuffer(upstreamRes, callback) {
     }
 
     var chunks = [];
+    var done = false;
     stream.on('data', function (chunk) { chunks.push(chunk); });
     stream.on('end', function () {
+        if (done) return;
+        done = true;
         callback(null, Buffer.concat(chunks));
     });
     stream.on('error', function (err) {
+        if (done) return;
+        done = true;
         callback(err);
     });
 }
@@ -348,12 +494,100 @@ function collectRequestBody(req, callback) {
         return;
     }
     var chunks = [];
+    var done = false;
     req.on('data', function (c) { chunks.push(c); });
     req.on('end', function () {
+        if (done) return;
+        done = true;
         callback(null, chunks.length > 0 ? Buffer.concat(chunks) : null);
     });
     req.on('error', function (err) {
+        if (done) return;
+        done = true;
         callback(err);
+    });
+}
+
+function inferCatchAllUpstreamOrigin(req) {
+    var ref = req.headers && req.headers['referer'];
+    if (ref) {
+        try {
+            var parsedRef = urlMod.parse(ref, true);
+            if (parsedRef && parsedRef.query && parsedRef.query.url) {
+                var inner = parseHttpUrl(String(parsedRef.query.url));
+                if (inner) return inner.origin;
+            }
+        } catch (e) {}
+    }
+    return lastActiveTargetOrigin || '';
+}
+
+function handleProxiedUpstreamRequest(req, res, targetUrl, customReferer, proxyOrigin, rewriteHtmlMode) {
+    collectRequestBody(req, function (bodyErr, reqBody) {
+        if (bodyErr) {
+            res.writeHead(500);
+            res.end('Request body read error');
+            return;
+        }
+
+        fetchUpstream(targetUrl, {
+            method: req.method,
+            referer: customReferer,
+            accept: req.headers['accept'] || '*/*',
+            contentType: req.headers['content-type'] || '',
+            cookie: req.headers['cookie'] || '',
+            body: reqBody
+        }, 0, function (err, upstreamRes, finalUrl) {
+            if (err || !upstreamRes) {
+                res.writeHead(502, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.end('<div style="background:#090C18;color:#F8FAFC;font-family:sans-serif;padding:32px;"><h2>Không thể kết nối tới máy chủ đích</h2><p>' + String(err ? err.message : 'Unknown error') + '</p></div>');
+                return;
+            }
+
+            if (rewriteHtmlMode) {
+                var parsedFinal = parseHttpUrl(finalUrl);
+                if (parsedFinal) {
+                    lastActiveTargetOrigin = parsedFinal.origin;
+                }
+            }
+
+            var contentType = String(upstreamRes.headers['content-type'] || '');
+            var safeHeaders = stripFrameBlockingHeaders(upstreamRes.headers);
+            var headerKeys = Object.keys(safeHeaders);
+            for (var h = 0; h < headerKeys.length; h++) {
+                try {
+                    res.setHeader(headerKeys[h], safeHeaders[headerKeys[h]]);
+                } catch (e) {}
+            }
+            setCorsHeaders(res, req.headers['origin']);
+
+            var isHtml = contentType.toLowerCase().indexOf('text/html') !== -1;
+
+            if (rewriteHtmlMode && isHtml) {
+                readDecompressedBuffer(upstreamRes, function (decErr, buf) {
+                    if (decErr) {
+                        res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+                        res.end('Decompression error: ' + decErr.message);
+                        return;
+                    }
+                    var rawHtml = buf.toString('utf8');
+                    var rewritten = rewriteProxiedHtml(rawHtml, finalUrl, proxyOrigin);
+                    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+                    res.writeHead(upstreamRes.statusCode || 200);
+                    res.end(rewritten, 'utf8');
+                });
+            } else {
+                var enc = String(upstreamRes.headers['content-encoding'] || '').toLowerCase();
+                res.writeHead(upstreamRes.statusCode || 200);
+                if (enc.indexOf('gzip') !== -1) {
+                    upstreamRes.pipe(zlib.createGunzip()).on('error', function () { res.end(); }).pipe(res);
+                } else if (enc.indexOf('deflate') !== -1) {
+                    upstreamRes.pipe(zlib.createInflate()).on('error', function () { res.end(); }).pipe(res);
+                } else {
+                    upstreamRes.pipe(res);
+                }
+            }
+        });
     });
 }
 
@@ -362,7 +596,7 @@ function createProxyHttpServer(port) {
 
     var srv = http.createServer(function (req, res) {
         var actualPort = (srv.address() && srv.address().port) || listenPort || DEFAULT_PORT;
-        setCorsHeaders(res);
+        setCorsHeaders(res, req.headers['origin']);
         if (req.method === 'OPTIONS') {
             res.writeHead(204);
             res.end();
@@ -371,14 +605,15 @@ function createProxyHttpServer(port) {
 
         var parsedReq;
         try {
-            parsedReq = new urlMod.URL(req.url, 'http://127.0.0.1:' + actualPort);
+            parsedReq = urlMod.parse(req.url || '/', true);
         } catch (e) {
             res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify({ status: 'error', message: 'Malformed request URL' }));
             return;
         }
 
-        var pathname = parsedReq.pathname;
+        var pathname = parsedReq.pathname || '/';
+        var query = parsedReq.query || {};
         var proxyOrigin = 'http://' + (req.headers.host || ('127.0.0.1:' + actualPort));
 
         if (pathname === '/health') {
@@ -386,80 +621,31 @@ function createProxyHttpServer(port) {
             res.end(JSON.stringify({
                 status: 'ok',
                 service: 'tv-movie-proxy',
-                port: actualPort
+                port: actualPort,
+                node: process.version
             }));
             return;
         }
 
         if (pathname === '/raw' || pathname === '/proxy') {
-            var targetUrl = parsedReq.searchParams.get('url');
-            var customReferer = parsedReq.searchParams.get('referer') || '';
+            var targetUrl = query.url ? String(query.url) : '';
+            var customReferer = query.referer ? String(query.referer) : '';
             if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
                 res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
                 res.end(JSON.stringify({ status: 'error', message: 'Missing or invalid url query parameter' }));
                 return;
             }
+            handleProxiedUpstreamRequest(req, res, targetUrl, customReferer, proxyOrigin, pathname === '/proxy');
+            return;
+        }
 
-            collectRequestBody(req, function (bodyErr, reqBody) {
-                if (bodyErr) {
-                    res.writeHead(500);
-                    res.end('Request body read error');
-                    return;
-                }
-
-                fetchUpstream(targetUrl, {
-                    method: req.method,
-                    referer: customReferer,
-                    accept: req.headers['accept'] || '*/*',
-                    contentType: req.headers['content-type'] || '',
-                    body: reqBody
-                }, 0, function (err, upstreamRes, finalUrl) {
-                    if (err || !upstreamRes) {
-                        res.writeHead(502, { 'Content-Type': 'text/html; charset=utf-8' });
-                        res.end('<div style="background:#090C18;color:#F8FAFC;font-family:sans-serif;padding:32px;"><h2>Không thể kết nối tới máy chủ đích</h2><p>' + String(err ? err.message : 'Unknown error') + '</p></div>');
-                        return;
-                    }
-
-                    var contentType = String(upstreamRes.headers['content-type'] || '');
-                    var safeHeaders = stripFrameBlockingHeaders(upstreamRes.headers);
-                    var headerKeys = Object.keys(safeHeaders);
-                    for (var h = 0; h < headerKeys.length; h++) {
-                        try {
-                            res.setHeader(headerKeys[h], safeHeaders[headerKeys[h]]);
-                        } catch (e) {}
-                    }
-                    setCorsHeaders(res);
-
-                    var isHtml = contentType.toLowerCase().indexOf('text/html') !== -1;
-
-                    // Rewrite HTML only for /proxy endpoint; stream or buffer /raw cleanly
-                    if (pathname === '/proxy' && isHtml) {
-                        readDecompressedBuffer(upstreamRes, function (decErr, buf) {
-                            if (decErr) {
-                                res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
-                                res.end('Decompression error: ' + decErr.message);
-                                return;
-                            }
-                            var rawHtml = buf.toString('utf8');
-                            var rewritten = rewriteProxiedHtml(rawHtml, finalUrl, proxyOrigin);
-                            res.setHeader('Content-Type', 'text/html; charset=utf-8');
-                            res.writeHead(upstreamRes.statusCode || 200);
-                            res.end(rewritten, 'utf8');
-                        });
-                    } else {
-                        // For /raw (JSON, HTML for adapter, M3U8, TS segments, images, MP4), decompress if encoded so browser fetch() reads plain UTF-8/bytes cleanly
-                        var enc = String(upstreamRes.headers['content-encoding'] || '').toLowerCase();
-                        res.writeHead(upstreamRes.statusCode || 200);
-                        if (enc.indexOf('gzip') !== -1) {
-                            upstreamRes.pipe(zlib.createGunzip()).on('error', function () { res.end(); }).pipe(res);
-                        } else if (enc.indexOf('deflate') !== -1) {
-                            upstreamRes.pipe(zlib.createInflate()).on('error', function () { res.end(); }).pipe(res);
-                        } else {
-                            upstreamRes.pipe(res);
-                        }
-                    }
-                });
-            });
+        // Catch-all fallback for root-relative SPA assets, APIs, Next.js `/_next/...`, `/favicon.ico`, or direct routes
+        var fallbackOrigin = inferCatchAllUpstreamOrigin(req);
+        if (fallbackOrigin) {
+            var catchAllTarget = fallbackOrigin + (req.url || '/');
+            var acceptHdr = String(req.headers['accept'] || '').toLowerCase();
+            var wantsHtmlDoc = req.method === 'GET' && acceptHdr.indexOf('text/html') !== -1;
+            handleProxiedUpstreamRequest(req, res, catchAllTarget, fallbackOrigin + '/', proxyOrigin, wantsHtmlDoc);
             return;
         }
 
@@ -521,6 +707,7 @@ if (require.main === module || (typeof tizen !== 'undefined')) {
 
 module.exports = {
     DEFAULT_PORT: DEFAULT_PORT,
+    parseHttpUrl: parseHttpUrl,
     startProxyServer: startProxyServer,
     stopProxyServer: stopProxyServer,
     rewriteProxiedHtml: rewriteProxiedHtml,

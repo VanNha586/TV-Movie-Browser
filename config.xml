@@ -15,9 +15,9 @@
    <tizen:privilege name="http://developer.samsung.com/privilege/network.public"></tizen:privilege>
    <tizen:privilege name="http://developer.samsung.com/privilege/productinfo"></tizen:privilege>
    <tizen:privilege name="http://developer.samsung.com/privilege/avplay"></tizen:privilege>
-   <tizen:setting screen-orientation="landscape" context-menu="enable" background-support="disable" encryption="disable" install-location="auto" hwkey-event="enable"></tizen:setting>
+   <tizen:setting screen-orientation="landscape" context-menu="enable" background-support="enable" encryption="disable" install-location="auto" hwkey-event="enable"></tizen:setting>
    <tizen:application id="S3kym873zX.TVMovieBrowser" package="S3kym873zX" required_version="3.0"></tizen:application>
-   <tizen:service id="S3kym873zX.ProxyService" auto-restart="true" on-boot="false">
+   <tizen:service id="S3kym873zX.ProxyService" auto-restart="true" on-boot="true">
       <tizen:content src="service/proxy-service.js"></tizen:content>
       <tizen:name>TVMovieProxyService</tizen:name>
       <tizen:description>Local HTTP Reverse Proxy and Source Adapter Service</tizen:description>

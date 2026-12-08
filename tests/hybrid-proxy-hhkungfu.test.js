@@ -1,6 +1,8 @@
 'use strict';
 
 var assert = require('assert');
+var fs = require('fs');
+var path = require('path');
 var http = require('http');
 var zlib = require('zlib');
 
@@ -9,9 +11,15 @@ var proxyService = require('../service/proxy-service.js');
 /* ==========================================================================
    Helper: Simple HTTP GET client returning { statusCode, headers, body }
    ========================================================================== */
-function httpGet(url) {
+function httpGet(url, customHeaders) {
+    var parsed = proxyService.parseHttpUrl(url);
     return new Promise(function (resolve, reject) {
-        http.get(url, function (res) {
+        http.get({
+            hostname: parsed.hostname,
+            port: parsed.port,
+            path: parsed.path,
+            headers: customHeaders || {}
+        }, function (res) {
             var chunks = [];
             res.on('data', function (c) { chunks.push(c); });
             res.on('end', function () {
@@ -83,7 +91,42 @@ async function runProxyServiceTests() {
         'Must rewrite child <iframe src> through local proxy with Referer preserved'
     );
 
-    // Test 4: Live HTTP Reverse Proxy against Gzipped X-Frame-Options Upstream & Referer-Protected Embed Upstream
+    // Test 3b: tv360.vn Next.js SPA regressions — neutralizes http->https suicide redirect, normalizes root <base href>, patches History API, sanitizes Set-Cookie, and preserves Node 4.4.3 compatibility
+    var tv360Html =
+        '<!DOCTYPE html><html lang="vi"><head><title>TV360</title>' +
+        '<script>window.addEventListener("load", function(){ if (window.location.protocol === "http:") { window.location.replace("https:" + location.href.substring(window.location.protocol.length)); } });</script>' +
+        '</head><body><div id="__next">TV360 Content</div></body></html>';
+    var rewrittenTv360 = proxyService.rewriteProxiedHtml(tv360Html, 'https://tv360.vn', 'http://127.0.0.1:8123');
+    assert.ok(
+        rewrittenTv360.indexOf('<base href="https://tv360.vn/" />') !== -1,
+        'Root domain https://tv360.vn must normalize <base href="https://tv360.vn/" /> with trailing slash'
+    );
+    assert.strictEqual(
+        rewrittenTv360.indexOf('window.location.protocol === "http:"'),
+        -1,
+        'Must neutralize tv360.vn window.location.protocol === "http:" redirect that broke http://127.0.0.1:8123'
+    );
+    assert.ok(
+        rewrittenTv360.indexOf('["pushState","replaceState"]') !== -1,
+        'Injected bridge must patch history.pushState and history.replaceState for Next.js SPAs'
+    );
+
+    var cleanedCookieHeaders = proxyService.stripFrameBlockingHeaders({
+        'Set-Cookie': 'NEXT_LOCALE=vi; Path=/; Domain=.tv360.vn; Secure; SameSite=None'
+    });
+    assert.strictEqual(
+        cleanedCookieHeaders['Set-Cookie'].indexOf('Secure'),
+        -1,
+        'Set-Cookie must strip Secure flag so cookies work over http://127.0.0.1:8123'
+    );
+
+    // Node 4.4.3 compatibility audit on service/proxy-service.js
+    var proxySrc = fs.readFileSync(path.join(__dirname, '..', 'service', 'proxy-service.js'), 'utf8');
+    assert.strictEqual(/urlMod\.URL\b/.test(proxySrc), false, 'proxy-service.js must not use WHATWG url.URL (missing in Tizen Node 4.4.3)');
+    assert.strictEqual(/URLSearchParams/.test(proxySrc), false, 'proxy-service.js must not use URLSearchParams (missing in Tizen Node 4.4.3)');
+    assert.strictEqual(/Buffer\.from\s*\(/.test(proxySrc), false, 'proxy-service.js must not use Buffer.from(str) (breaks Tizen Node 4.4.3)');
+
+    // Test 4: Live HTTP Reverse Proxy against Gzipped X-Frame-Options Upstream, Referer-Protected Embed, & Catch-All SPA API
     var upstreamServer = http.createServer(function (req, res) {
         if (req.url === '/blocked-page') {
             var htmlPayload = '<html><head><title>Blocked Site</title></head><body><h1>Xin chao TV</h1></body></html>';
@@ -96,6 +139,11 @@ async function runProxyServiceTests() {
                 });
                 res.end(compressed);
             });
+            return;
+        }
+        if (req.url === '/_next/data/home.json') {
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ pageProps: { channel: 'VTV1 HD' } }));
             return;
         }
         if (req.url === '/embed/v/GWnjdMUj') {
@@ -150,6 +198,13 @@ async function runProxyServiceTests() {
         );
         assert.strictEqual(embedOk.statusCode, 200, 'Proxied request with Referer must succeed 200 OK');
         assert.ok(embedOk.body.indexOf('<video id="v"') !== -1, 'Embed video markup must be returned');
+
+        // 4d. Catch-all SPA route (/_next/data/home.json) resolves upstream origin from Referer / active session instead of 404
+        var catchAllRes = await httpGet(proxyBase + '/_next/data/home.json', {
+            'Referer': proxyBase + '/proxy?url=' + encodeURIComponent(upstreamBase + '/blocked-page')
+        });
+        assert.strictEqual(catchAllRes.statusCode, 200, 'Catch-all Next.js data route must return 200 OK');
+        assert.strictEqual(JSON.parse(catchAllRes.body).pageProps.channel, 'VTV1 HD');
     } finally {
         await new Promise(function (resolve) { proxyService.stopProxyServer(resolve); });
         await new Promise(function (resolve) { upstreamServer.close(resolve); });
@@ -219,9 +274,14 @@ async function runResolverAndStorageTests() {
     assert.ok(websites.some(function (w) { return w.url === 'https://myfilm.example'; }), 'Existing user website must be preserved');
     assert.ok(websites.some(function (w) { return w.url === 'https://hhkungfu.ee'; }), 'HHKungfu website must be added during v3 migration');
 
-    // Test 6: Dynamic Tizen Background Service launcher supports re-signed package IDs
+    // Test 6: Dynamic Tizen Background Service launcher & boot-retry when Node.js service takes ~500ms to bind port 8123
+    var healthAttempts = 0;
     mockFetchHandler = function (url) {
         if (url.indexOf('/health') !== -1) {
+            healthAttempts++;
+            if (healthAttempts === 1) {
+                return Promise.reject(new Error('ECONNREFUSED while Tizen Node 4.4.3 is booting'));
+            }
             return Promise.resolve({
                 ok: true,
                 status: 200,
@@ -230,13 +290,12 @@ async function runResolverAndStorageTests() {
         }
         return Promise.reject(new Error('Unexpected URL: ' + url));
     };
-    global.TVResolver.launchTizenBackgroundService();
-    assert.ok(launchedServiceInfo, 'Should invoke tizen.application.launchAppControl');
+    var isProxyUp = await global.TVResolver.ensureProxyReady(true);
+    assert.ok(launchedServiceInfo, 'ensureProxyReady retry should invoke tizen.application.launchAppControl');
     assert.strictEqual(launchedServiceInfo.operation, 'http://tizen.org/appcontrol/operation/service');
     assert.strictEqual(launchedServiceInfo.appId, 'Resigned99.ProxyService', 'Must use dynamic packageId + .ProxyService');
-
-    var isProxyUp = await global.TVResolver.ensureProxyReady(true);
-    assert.strictEqual(isProxyUp, true, 'ensureProxyReady should report true when /health returns ok');
+    assert.strictEqual(isProxyUp, true, 'ensureProxyReady must succeed on retry after Tizen service finishes booting');
+    assert.ok(healthAttempts >= 2, 'Should have retried /health after initial connection refusal');
 
     // Test 7: parseHHKungfuUrl handles homepage, movie detail, watch episode URL, and rejects external hosts
     var parsedHome = global.TVResolver.parseHHKungfuUrl('https://hhkungfu.ee/');

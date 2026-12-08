@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8" />
     <meta name="referrer" content="no-referrer" />
-    <meta http-equiv="Content-Security-Policy" content="default-src * 'self' data: blob: filesystem: mediastream: 'unsafe-inline' 'unsafe-eval'; style-src * 'self' 'unsafe-inline'; script-src * 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; media-src * 'self' data: blob: mediastream:; img-src * 'self' data: blob:; connect-src * 'self' data: blob:; worker-src * 'self' blob:;" />
+    <meta http-equiv="Content-Security-Policy" content="default-src * 'self' http: https: data: blob: filesystem: mediastream: 'unsafe-inline' 'unsafe-eval'; style-src * 'self' http: https: 'unsafe-inline'; script-src * 'self' http: https: data: blob: 'unsafe-inline' 'unsafe-eval'; frame-src * 'self' http: https: data: blob:; media-src * 'self' http: https: data: blob: mediastream:; img-src * 'self' http: https: data: blob:; connect-src * 'self' http: https: data: blob:; worker-src * 'self' blob:;" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <meta name="description" content="TV Movie Browser - Ứng dụng duyệt web & xem phim cá nhân trên Samsung Tizen Smart TV" />
     <title>TV Movie Browser</title>
@@ -323,7 +323,7 @@
     <!-- FULLSCREEN VIDEO PLAYER OVERLAY (VIDEO MODE) -->
     <div id="video-overlay" class="video-overlay is-hidden" role="dialog" aria-modal="true" aria-label="Trình phát video toàn màn hình">
         <video id="tv-video" playsinline preload="metadata"></video>
-        <iframe id="tv-embed-player" class="tv-embed-player is-hidden" title="Trình phát nhúng toàn màn hình" allowfullscreen allow="autoplay; fullscreen"></iframe>
+        <iframe id="tv-embed-player" class="tv-embed-player is-hidden" title="Trình phát nhúng toàn màn hình" referrerpolicy="no-referrer-when-downgrade" allowfullscreen allow="autoplay; fullscreen"></iframe>
 
         <div id="video-spinner" class="video-spinner is-hidden">
             <div class="spinner-ring"></div>
