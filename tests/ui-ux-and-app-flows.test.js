@@ -571,6 +571,72 @@ async function runAppEndToEndFlows() {
         backupBtn.click();
         assert.ok(document.getElementById('f-backup-json'), 'Backup modal must mount #f-backup-json textarea');
         pressBackKey();
+
+        // 7. Home Movie Cards & Website Cards Deletion Flows (Single Remove Mode, Remote RED/Delete Key, & Clear All)
+        document.querySelector('#top-nav [data-nav="home"]').click();
+        var initialMovieCount = global.TVStorage.getMovies().length;
+        assert.ok(initialMovieCount >= 3, 'Should have multiple movies on Home rail before deletion test');
+
+        var toggleMovieRemoveBtn = document.getElementById('btn-home-toggle-movie-remove-mode');
+        assert.ok(toggleMovieRemoveBtn, 'Home Movies section must expose #btn-home-toggle-movie-remove-mode');
+        toggleMovieRemoveBtn.click();
+
+        var firstHomeMovieCard = document.querySelector('#home-movies-rail .media-card');
+        assert.ok(firstHomeMovieCard.classList.contains('is-remove-mode'), 'Toggling movie remove mode must highlight movie cards with .is-remove-mode');
+        var deletedTitle1 = firstHomeMovieCard.getAttribute('data-movie-title');
+        firstHomeMovieCard.click();
+        assert.strictEqual(global.TVStorage.getMovies().length, initialMovieCount - 1, 'Clicking movie card in remove mode must delete that movie');
+        assert.strictEqual(
+            global.TVStorage.getMovies().some(function (m) { return m.title === deletedTitle1; }),
+            false,
+            'Deleted movie must no longer exist in TVStorage'
+        );
+
+        // Pressing BACK while in movie remove mode exits remove mode without opening Exit App modal
+        pressBackKey();
+        assert.strictEqual(modalBackdrop.classList.contains('is-hidden'), true, 'BACK in movie remove mode must NOT open Exit modal');
+        assert.strictEqual(
+            document.querySelector('#home-movies-rail .media-card').classList.contains('is-remove-mode'),
+            false,
+            'BACK must exit movie remove mode'
+        );
+
+        // Pressing Samsung Remote RED button (keyCode 403) on a focused Home Movie card deletes it directly
+        var nextMovieCard = document.querySelector('#home-movies-rail .media-card');
+        global.TVRemote.setFocus(nextMovieCard);
+        document.dispatchEvent({
+            type: 'keydown',
+            keyCode: 403,
+            which: 403,
+            defaultPrevented: false,
+            preventDefault: function () { this.defaultPrevented = true; },
+            stopPropagation: function () {}
+        });
+        assert.strictEqual(global.TVStorage.getMovies().length, initialMovieCount - 2, 'Samsung Remote RED button (403) must delete focused Home movie card');
+
+        // Clear all movies via #btn-home-clear-movies confirmation modal
+        var clearMoviesBtn = document.getElementById('btn-home-clear-movies');
+        clearMoviesBtn.click();
+        assert.strictEqual(modalBackdrop.classList.contains('is-hidden'), false, 'Clear all movies must ask confirmation');
+        var confirmBtns = document.getElementById('modal-footer').querySelectorAll('button');
+        confirmBtns[confirmBtns.length - 1].click();
+        assert.strictEqual(global.TVStorage.getMovies().length, 0, 'Confirming clear all movies must empty Tủ phim');
+        assert.strictEqual(clearMoviesBtn.classList.contains('is-hidden'), true, 'Clear movies button must hide when Tủ phim is empty');
+
+        // Website card single delete on Home rail via Delete key (keyCode 46)
+        var initialWebCount = global.TVStorage.getWebsites().length;
+        assert.ok(initialWebCount >= 2, 'Should have saved websites on Home rail');
+        var firstSiteCard = document.querySelector('#home-websites-rail [data-website-id]');
+        global.TVRemote.setFocus(firstSiteCard);
+        document.dispatchEvent({
+            type: 'keydown',
+            keyCode: 46,
+            which: 46,
+            defaultPrevented: false,
+            preventDefault: function () { this.defaultPrevented = true; },
+            stopPropagation: function () {}
+        });
+        assert.strictEqual(global.TVStorage.getWebsites().length, initialWebCount - 1, 'Delete key (46) must delete focused Home website card');
     } finally {
         if (savedNavDesc) {
             Object.defineProperty(global, 'navigator', savedNavDesc);

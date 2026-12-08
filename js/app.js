@@ -67,6 +67,8 @@
     var selectedMovieId = null;
     var movieFilterFavOnly = false;
     var homeRecentRemoveMode = false;
+    var homeMovieRemoveMode = false;
+    var homeWebsiteRemoveMode = false;
     var toastTimer = null;
     var modalOpen = false;
 
@@ -372,6 +374,11 @@
        4. NAVIGATION & VIEW ROUTER
        ========================================================================== */
     function switchView(viewName, focusContent) {
+        if (viewName !== 'home') {
+            homeRecentRemoveMode = false;
+            homeMovieRemoveMode = false;
+            homeWebsiteRemoveMode = false;
+        }
         currentView = viewName;
         var navButtons = document.querySelectorAll('#top-nav .nav-pill');
         for (var i = 0; i < navButtons.length; i++) {
@@ -533,6 +540,7 @@
                         '<div class="media-thumb">' +
                             createPosterHtml(item.movieTitle, item.poster, item.backdropColor) +
                             '<span class="card-badge-top">' + escHtml(item.episodeName) + '</span>' +
+                            (!homeRecentRemoveMode ? '<span class="card-quick-del" data-card-quick-del="1" title="Xóa khỏi Đã xem gần đây">' + SVG_ICONS.close + '</span>' : '') +
                             (homeRecentRemoveMode
                                 ? '<div class="remove-mode-overlay"><span class="remove-mode-pill">Bấm OK để xóa</span></div>'
                                 : '<span class="card-remote-hint">Phím Đỏ: Xóa</span>') +
@@ -546,8 +554,9 @@
                             '</div>' +
                         '</div>';
 
-                    card.addEventListener('click', function () {
-                        if (homeRecentRemoveMode) {
+                    card.addEventListener('click', function (ev) {
+                        var quickDel = ev && ev.target && ev.target.closest ? ev.target.closest('[data-card-quick-del="1"]') : null;
+                        if (homeRecentRemoveMode || quickDel) {
                             window.TVStorage.removeHistoryItem(item.id);
                             showToast('Đã xóa "' + item.movieTitle + '" khỏi Đã xem gần đây');
                         } else {
@@ -562,11 +571,34 @@
 
         // 3. My Movies Rail
         var moviesRail = document.getElementById('home-movies-rail');
+        var movieRemoveBtn = document.getElementById('btn-home-toggle-movie-remove-mode');
+        var movieRemoveLabel = document.getElementById('home-movie-remove-label');
+        var movieClearBtn = document.getElementById('btn-home-clear-movies');
+        var moviesSubEl = document.getElementById('home-movies-subtitle');
         moviesRail.innerHTML = '';
         var sortedMovies = movies.slice().sort(function (a, b) {
             if (!!b.favorite !== !!a.favorite) return b.favorite ? 1 : -1;
             return 0;
         });
+
+        if (sortedMovies.length === 0) {
+            homeMovieRemoveMode = false;
+        }
+        if (movieRemoveBtn && movieRemoveLabel) {
+            movieRemoveBtn.classList.toggle('is-hidden', sortedMovies.length === 0);
+            movieRemoveBtn.className = (sortedMovies.length === 0 ? 'is-hidden ' : '') +
+                (homeMovieRemoveMode ? 'btn-primary btn-sm' : 'btn-ghost btn-sm');
+            movieRemoveLabel.textContent = homeMovieRemoveMode ? 'Xong (Đang xóa phim)' : 'Xóa từng phim';
+        }
+        if (movieClearBtn) {
+            movieClearBtn.classList.toggle('is-hidden', sortedMovies.length === 0);
+        }
+        if (moviesSubEl) {
+            moviesSubEl.textContent = homeMovieRemoveMode
+                ? 'Đang bật chế độ xóa phim: Bấm OK vào thẻ phim bất kỳ để xóa khỏi Tủ phim (bấm Back hoặc Xong để thoát)'
+                : 'Phim yêu thích và các bộ phim tự quản lý tập phát • Bấm Phím Đỏ / Delete hoặc "Xóa từng phim" để xóa';
+        }
+
         for (var m = 0; m < sortedMovies.length; m++) {
             (function (mov) {
                 var resume = window.TVStorage.getMovieResumeInfo(mov.id);
@@ -578,21 +610,34 @@
 
                 var card = document.createElement('button');
                 card.type = 'button';
-                card.className = 'media-card';
+                card.className = 'media-card' + (homeMovieRemoveMode ? ' is-remove-mode' : '');
                 card.setAttribute('data-focusable', 'true');
                 card.setAttribute('data-focus-key', 'home-mov-' + mov.id);
+                card.setAttribute('data-movie-id', mov.id);
+                card.setAttribute('data-movie-title', mov.title);
                 card.innerHTML =
                     '<div class="media-thumb">' +
                         createPosterHtml(mov.title, mov.poster, mov.backdropColor) +
                         '<span class="card-badge-top">' + escHtml(subLeft) + '</span>' +
                         (mov.favorite ? '<span class="card-fav-pill">' + SVG_ICONS.heartFill + '</span>' : '') +
+                        (!homeMovieRemoveMode ? '<span class="card-quick-del" data-card-quick-del="1" title="Xóa phim khỏi Tủ phim">' + SVG_ICONS.close + '</span>' : '') +
+                        (homeMovieRemoveMode
+                            ? '<div class="remove-mode-overlay"><span class="remove-mode-pill">Bấm OK để xóa phim</span></div>'
+                            : '<span class="card-remote-hint">Phím Đỏ: Xóa</span>') +
                         (pct > 0 ? '<div class="card-progress-bottom"><span style="width:' + pct + '%"></span></div>' : '') +
                     '</div>' +
                     '<div class="media-body">' +
                         '<div class="media-title">' + escHtml(mov.title) + '</div>' +
                         '<div class="media-sub"><span>' + escHtml(mov.category || 'Phim bộ') + '</span><span>' + escHtml(subRight) + '</span></div>' +
                     '</div>';
-                card.addEventListener('click', function () {
+                card.addEventListener('click', function (ev) {
+                    var quickDel = ev && ev.target && ev.target.closest ? ev.target.closest('[data-card-quick-del="1"]') : null;
+                    if (homeMovieRemoveMode || quickDel) {
+                        if (selectedMovieId === mov.id) selectedMovieId = null;
+                        window.TVStorage.deleteMovie(mov.id);
+                        showToast('Đã xóa "' + mov.title + '" khỏi Tủ phim');
+                        return;
+                    }
                     if (mov.episodes && mov.episodes.length > 0) {
                         var epIdx = resume ? resume.episodeIndex : 0;
                         window.TVPlayer.openMovie(mov.id, epIdx);
@@ -620,14 +665,38 @@
 
         // 4. My Websites Rail
         var webRail = document.getElementById('home-websites-rail');
+        var webRemoveBtn = document.getElementById('btn-home-toggle-website-remove-mode');
+        var webRemoveLabel = document.getElementById('home-website-remove-label');
+        var webClearBtn = document.getElementById('btn-home-clear-websites');
+        var webSubEl = document.getElementById('home-websites-subtitle');
         webRail.innerHTML = '';
+
+        if (websites.length === 0) {
+            homeWebsiteRemoveMode = false;
+        }
+        if (webRemoveBtn && webRemoveLabel) {
+            webRemoveBtn.className = (websites.length === 0 ? 'is-hidden ' : '') +
+                (homeWebsiteRemoveMode ? 'btn-primary btn-sm' : 'btn-ghost btn-sm');
+            webRemoveLabel.textContent = homeWebsiteRemoveMode ? 'Xong (Đang xóa web)' : 'Xóa từng web';
+        }
+        if (webClearBtn) {
+            webClearBtn.classList.toggle('is-hidden', websites.length === 0);
+        }
+        if (webSubEl) {
+            webSubEl.textContent = homeWebsiteRemoveMode
+                ? 'Đang bật chế độ xóa web: Bấm OK vào thẻ website bất kỳ để xóa (bấm Back hoặc Xong để thoát)'
+                : 'Mở nhanh trang xem phim yêu thích ngay trong ứng dụng • Bấm Phím Đỏ / Delete hoặc "Xóa từng web" để xóa';
+        }
+
         for (var w = 0; w < websites.length; w++) {
             (function (site) {
                 var btn = document.createElement('button');
                 btn.type = 'button';
-                btn.className = 'site-rail-card';
+                btn.className = 'site-rail-card' + (homeWebsiteRemoveMode ? ' is-remove-mode' : '');
                 btn.setAttribute('data-focusable', 'true');
                 btn.setAttribute('data-focus-key', 'home-site-' + site.id);
+                btn.setAttribute('data-website-id', site.id);
+                btn.setAttribute('data-website-name', site.name);
                 btn.innerHTML =
                     '<div class="site-avatar" style="background:' + escHtml(site.color || '#E11D48') + '">' +
                         window.TVIcons.get(site.icon) +
@@ -635,8 +704,18 @@
                     '<div class="site-info">' +
                         '<div class="site-name">' + escHtml(site.name) + '</div>' +
                         '<div class="site-host">' + escHtml(getHostname(site.url)) + '</div>' +
-                    '</div>';
-                btn.addEventListener('click', function () {
+                    '</div>' +
+                    (!homeWebsiteRemoveMode ? '<span class="card-quick-del" data-card-quick-del="1" title="Xóa website này">' + SVG_ICONS.close + '</span>' : '') +
+                    (homeWebsiteRemoveMode
+                        ? '<div class="remove-mode-overlay"><span class="remove-mode-pill">Bấm OK để xóa</span></div>'
+                        : '<span class="card-remote-hint">Phím Đỏ: Xóa</span>');
+                btn.addEventListener('click', function (ev) {
+                    var quickDel = ev && ev.target && ev.target.closest ? ev.target.closest('[data-card-quick-del="1"]') : null;
+                    if (homeWebsiteRemoveMode || quickDel) {
+                        window.TVStorage.deleteWebsite(site.id);
+                        showToast('Đã xóa website "' + site.name + '"');
+                        return;
+                    }
                     openWebsiteInBrowser(site);
                 });
                 webRail.appendChild(btn);
@@ -3362,6 +3441,10 @@
         // Home static buttons
         document.getElementById('btn-home-toggle-remove-mode').addEventListener('click', function () {
             homeRecentRemoveMode = !homeRecentRemoveMode;
+            if (homeRecentRemoveMode) {
+                homeMovieRemoveMode = false;
+                homeWebsiteRemoveMode = false;
+            }
             renderHomeView();
             if (homeRecentRemoveMode) {
                 var firstCard = document.querySelector('#home-recent-rail .media-card');
@@ -3378,9 +3461,70 @@
                 showToast('Đã xóa toàn bộ lịch sử xem');
             });
         });
+
+        var toggleMovieRemoveBtn = document.getElementById('btn-home-toggle-movie-remove-mode');
+        if (toggleMovieRemoveBtn) {
+            toggleMovieRemoveBtn.addEventListener('click', function () {
+                homeMovieRemoveMode = !homeMovieRemoveMode;
+                if (homeMovieRemoveMode) {
+                    homeRecentRemoveMode = false;
+                    homeWebsiteRemoveMode = false;
+                }
+                renderHomeView();
+                if (homeMovieRemoveMode) {
+                    var firstMovCard = document.querySelector('#home-movies-rail .media-card');
+                    if (firstMovCard) window.TVRemote.setFocus(firstMovCard);
+                    showToast('Chế độ xóa phim: Bấm OK vào thẻ phim bất kỳ để xóa khỏi Tủ phim');
+                } else {
+                    window.TVRemote.setFocus(toggleMovieRemoveBtn);
+                }
+            });
+        }
+        var clearMoviesBtn = document.getElementById('btn-home-clear-movies');
+        if (clearMoviesBtn) {
+            clearMoviesBtn.addEventListener('click', function () {
+                var count = window.TVStorage.getMovies().length;
+                openConfirmModal('Xóa toàn bộ Tủ phim', 'Bạn có muốn xóa tất cả ' + count + ' bộ phim trong Tủ phim & Danh sách tập của tôi?', 'Xóa tất cả phim', function () {
+                    homeMovieRemoveMode = false;
+                    selectedMovieId = null;
+                    window.TVStorage.clearAllMovies();
+                    showToast('Đã xóa toàn bộ phim trong Tủ phim');
+                });
+            });
+        }
         document.getElementById('btn-home-add-movie').addEventListener('click', function () {
             openOnlineSearchModal('');
         });
+
+        var toggleWebRemoveBtn = document.getElementById('btn-home-toggle-website-remove-mode');
+        if (toggleWebRemoveBtn) {
+            toggleWebRemoveBtn.addEventListener('click', function () {
+                homeWebsiteRemoveMode = !homeWebsiteRemoveMode;
+                if (homeWebsiteRemoveMode) {
+                    homeRecentRemoveMode = false;
+                    homeMovieRemoveMode = false;
+                }
+                renderHomeView();
+                if (homeWebsiteRemoveMode) {
+                    var firstSiteCard = document.querySelector('#home-websites-rail [data-website-id]');
+                    if (firstSiteCard) window.TVRemote.setFocus(firstSiteCard);
+                    showToast('Chế độ xóa web: Bấm OK vào thẻ website bất kỳ để xóa');
+                } else {
+                    window.TVRemote.setFocus(toggleWebRemoveBtn);
+                }
+            });
+        }
+        var clearWebsitesBtn = document.getElementById('btn-home-clear-websites');
+        if (clearWebsitesBtn) {
+            clearWebsitesBtn.addEventListener('click', function () {
+                var wCount = window.TVStorage.getWebsites().length;
+                openConfirmModal('Xóa toàn bộ Website đã lưu', 'Bạn có muốn xóa tất cả ' + wCount + ' website trong mục Website của tôi?', 'Xóa tất cả web', function () {
+                    homeWebsiteRemoveMode = false;
+                    window.TVStorage.clearAllWebsites();
+                    showToast('Đã xóa toàn bộ danh sách Website');
+                });
+            });
+        }
         document.getElementById('btn-home-add-website').addEventListener('click', function () {
             openWebsiteModal(null);
         });
@@ -3702,10 +3846,20 @@
                     window.TVRemote.setFocus(document.querySelector('#top-nav [data-nav="home"]'));
                     return;
                 }
-                if (homeRecentRemoveMode) {
+                if (homeRecentRemoveMode || homeMovieRemoveMode || homeWebsiteRemoveMode) {
+                    var restoreBtnId = homeRecentRemoveMode
+                        ? 'btn-home-toggle-remove-mode'
+                        : (homeMovieRemoveMode ? 'btn-home-toggle-movie-remove-mode' : 'btn-home-toggle-website-remove-mode');
                     homeRecentRemoveMode = false;
+                    homeMovieRemoveMode = false;
+                    homeWebsiteRemoveMode = false;
                     renderHomeView();
-                    window.TVRemote.setFocus(document.getElementById('btn-home-toggle-remove-mode'));
+                    var restoreEl = document.getElementById(restoreBtnId);
+                    if (restoreEl && !restoreEl.classList.contains('is-hidden')) {
+                        window.TVRemote.setFocus(restoreEl);
+                    } else {
+                        window.TVRemote.focusFirst(document.getElementById('view-home'));
+                    }
                     showToast('Đã thoát chế độ xóa lẻ');
                     return;
                 }
@@ -3722,6 +3876,21 @@
                         var title = focused.getAttribute('data-history-title') || 'mục này';
                         window.TVStorage.removeHistoryItem(histId);
                         showToast('Đã xóa "' + title + '" khỏi Đã xem gần đây');
+                        return true;
+                    }
+                    var movId = focused && focused.getAttribute ? focused.getAttribute('data-movie-id') : null;
+                    if (movId) {
+                        var movTitle = focused.getAttribute('data-movie-title') || 'bộ phim này';
+                        if (selectedMovieId === movId) selectedMovieId = null;
+                        window.TVStorage.deleteMovie(movId);
+                        showToast('Đã xóa "' + movTitle + '" khỏi Tủ phim');
+                        return true;
+                    }
+                    var siteId = focused && focused.getAttribute ? focused.getAttribute('data-website-id') : null;
+                    if (siteId) {
+                        var siteName = focused.getAttribute('data-website-name') || 'website này';
+                        window.TVStorage.deleteWebsite(siteId);
+                        showToast('Đã xóa website "' + siteName + '"');
                         return true;
                     }
                 }

@@ -115,12 +115,22 @@
                     <div class="rail-header" data-focus-row="movies-head">
                         <div>
                             <h2 class="rail-title">Tủ phim &amp; Danh sách tập của tôi</h2>
-                            <p class="rail-subtitle">Phim yêu thích và các bộ phim tự quản lý tập phát</p>
+                            <p id="home-movies-subtitle" class="rail-subtitle">Phim yêu thích và các bộ phim tự quản lý tập phát</p>
                         </div>
-                        <button type="button" id="btn-home-add-movie" class="btn-ghost btn-sm" data-focusable="true">
-                            <span class="btn-icon" data-icon="compass" aria-hidden="true"></span>
-                            <span>Tìm phim Online (HLS)</span>
-                        </button>
+                        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                            <button type="button" id="btn-home-toggle-movie-remove-mode" class="btn-ghost btn-sm" data-focusable="true">
+                                <span class="btn-icon" data-icon="edit" aria-hidden="true"></span>
+                                <span id="home-movie-remove-label">Xóa từng phim</span>
+                            </button>
+                            <button type="button" id="btn-home-clear-movies" class="btn-ghost btn-sm" data-focusable="true">
+                                <span class="btn-icon" data-icon="trash" aria-hidden="true"></span>
+                                <span>Xóa tất cả</span>
+                            </button>
+                            <button type="button" id="btn-home-add-movie" class="btn-ghost btn-sm" data-focusable="true">
+                                <span class="btn-icon" data-icon="compass" aria-hidden="true"></span>
+                                <span>Tìm phim Online (HLS)</span>
+                            </button>
+                        </div>
                     </div>
                     <div id="home-movies-rail" class="tv-rail-track" data-focus-row="home-movies"></div>
                 </div>
@@ -129,12 +139,22 @@
                     <div class="rail-header" data-focus-row="web-head">
                         <div>
                             <h2 class="rail-title">Website của tôi</h2>
-                            <p class="rail-subtitle">Mở nhanh trang xem phim yêu thích ngay trong ứng dụng</p>
+                            <p id="home-websites-subtitle" class="rail-subtitle">Mở nhanh trang xem phim yêu thích ngay trong ứng dụng</p>
                         </div>
-                        <button type="button" id="btn-home-add-website" class="btn-ghost btn-sm" data-focusable="true">
-                            <span class="btn-icon" data-icon="plus" aria-hidden="true"></span>
-                            <span>Thêm website</span>
-                        </button>
+                        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                            <button type="button" id="btn-home-toggle-website-remove-mode" class="btn-ghost btn-sm" data-focusable="true">
+                                <span class="btn-icon" data-icon="edit" aria-hidden="true"></span>
+                                <span id="home-website-remove-label">Xóa từng web</span>
+                            </button>
+                            <button type="button" id="btn-home-clear-websites" class="btn-ghost btn-sm" data-focusable="true">
+                                <span class="btn-icon" data-icon="trash" aria-hidden="true"></span>
+                                <span>Xóa tất cả</span>
+                            </button>
+                            <button type="button" id="btn-home-add-website" class="btn-ghost btn-sm" data-focusable="true">
+                                <span class="btn-icon" data-icon="plus" aria-hidden="true"></span>
+                                <span>Thêm website</span>
+                            </button>
+                        </div>
                     </div>
                     <div id="home-websites-rail" class="tv-rail-track" data-focus-row="home-websites"></div>
                 </div>

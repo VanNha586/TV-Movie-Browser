@@ -823,14 +823,25 @@ button:disabled,
     width: 32px;
     height: 32px;
     border-radius: 50%;
-    background: rgba(5, 7, 14, 0.86);
-    border: 1px solid rgba(255, 255, 255, 0.28);
-    color: #CBD5E1;
+    background: rgba(5, 7, 14, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    color: #F8FAFC;
     display: flex;
     align-items: center;
     justify-content: center;
-    z-index: 4;
-    opacity: 0.88;
+    z-index: 5;
+    opacity: 0;
+    transition: opacity 140ms ease, background 140ms ease;
+    cursor: pointer;
+}
+
+.media-card:hover .card-quick-del,
+.site-rail-card:hover .card-quick-del {
+    opacity: 1;
+}
+
+.media-card:hover .card-fav-pill {
+    right: 48px;
 }
 
 .card-quick-del svg {
@@ -846,8 +857,9 @@ button:disabled,
     opacity: 1;
 }
 
-.media-card.is-remove-mode {
-    border-color: rgba(244, 63, 94, 0.75);
+.media-card.is-remove-mode,
+.site-rail-card.is-remove-mode {
+    border-color: rgba(244, 63, 94, 0.78);
 }
 
 .media-card.tv-focused,
@@ -859,7 +871,7 @@ button:disabled,
 
 .card-remote-hint {
     position: absolute;
-    top: 10px;
+    bottom: 12px;
     right: 10px;
     padding: 3px 9px;
     border-radius: var(--radius-pill);
@@ -871,9 +883,11 @@ button:disabled,
     opacity: 0;
     transition: opacity 140ms ease;
     pointer-events: none;
+    z-index: 3;
 }
 
-.media-card.tv-focused .card-remote-hint {
+.media-card.tv-focused .card-remote-hint,
+.site-rail-card.tv-focused .card-remote-hint {
     opacity: 1;
 }
 
@@ -955,6 +969,7 @@ button:disabled,
     display: flex;
     align-items: center;
     justify-content: center;
+    transition: right 150ms ease;
 }
 
 .card-fav-pill svg {
@@ -1041,6 +1056,8 @@ button:disabled,
     align-items: center;
     gap: 14px;
     text-align: left;
+    position: relative;
+    overflow: hidden;
 }
 
 .site-avatar {

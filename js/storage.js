@@ -603,6 +603,11 @@
             persist();
         },
 
+        clearAllWebsites: function () {
+            state.websites = [];
+            persist();
+        },
+
         /* ---------- BROWSER STATE ---------- */
         saveBrowserUrl: function (url) {
             var clean = normalizeUrl(url);
@@ -680,6 +685,17 @@
             state.movies = state.movies.filter(function (m) { return m.id !== movieId; });
             delete state.progress[movieId];
             state.history = state.history.filter(function (h) { return h.movieId !== movieId; });
+            persist();
+        },
+
+        clearAllMovies: function () {
+            var removedIds = {};
+            for (var i = 0; i < state.movies.length; i++) {
+                removedIds[state.movies[i].id] = true;
+                delete state.progress[state.movies[i].id];
+            }
+            state.movies = [];
+            state.history = state.history.filter(function (h) { return !removedIds[h.movieId]; });
             persist();
         },
 
