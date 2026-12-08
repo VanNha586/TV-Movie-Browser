@@ -24,6 +24,43 @@
     var scopeStack = [];
     var actionHandlers = {};
     var lastFocusByZone = {};
+    var lastFocusDescriptor = null;
+    var pendingScopeTimer = null;
+    var pressFeedbackTimer = null;
+
+    function closestEl(el, selector) {
+        if (!el) return null;
+        if (typeof el.closest === 'function') {
+            try {
+                return el.closest(selector);
+            } catch (e) {}
+        }
+        var node = el;
+        while (node && node.nodeType === 1) {
+            if (node.matches && node.matches(selector)) return node;
+            node = node.parentElement || node.parentNode;
+        }
+        return null;
+    }
+
+    function safeScrollBy(target, dx, dy) {
+        if (!target) return;
+        try {
+            if (typeof target.scrollBy === 'function') {
+                target.scrollBy({ left: dx || 0, top: dy || 0, behavior: 'smooth' });
+                return;
+            }
+        } catch (e) {
+            try {
+                if (typeof target.scrollBy === 'function') {
+                    target.scrollBy(dx || 0, dy || 0);
+                    return;
+                }
+            } catch (err) {}
+        }
+        if (typeof target.scrollLeft === 'number') target.scrollLeft += (dx || 0);
+        if (typeof target.scrollTop === 'number') target.scrollTop += (dy || 0);
+    }
 
     function registerSamsungHardwareKeys() {
         try {
@@ -53,15 +90,27 @@
         return false;
     }
 
-    function isVisible(el) {
-        if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
-        if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') return false;
-        var style = window.getComputedStyle(el);
-        if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
-            return false;
+    function getVisibleRect(el) {
+        if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return null;
+        if (el.classList && el.classList.contains('is-hidden')) return null;
+        var style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+        if (style) {
+            if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
+                return null;
+            }
+            if (el.offsetParent === null && style.position !== 'fixed') {
+                return null;
+            }
+        } else if (el.offsetParent === null) {
+            return null;
         }
         var rect = el.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0;
+        if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+        return rect;
+    }
+
+    function isVisible(el) {
+        return !!getVisibleRect(el);
     }
 
     function getActiveScopeRoot() {
@@ -74,14 +123,24 @@
         return document.body;
     }
 
-    function getFocusableElements(root) {
+    function getFocusableItemsWithRects(root) {
         var scope = root || getActiveScopeRoot();
         var nodes = scope.querySelectorAll('[data-focusable="true"]');
-        var list = [];
+        var items = [];
         for (var i = 0; i < nodes.length; i++) {
-            if (isVisible(nodes[i])) {
-                list.push(nodes[i]);
+            var r = getVisibleRect(nodes[i]);
+            if (r) {
+                items.push({ el: nodes[i], rect: r });
             }
+        }
+        return items;
+    }
+
+    function getFocusableElements(root) {
+        var items = getFocusableItemsWithRects(root);
+        var list = [];
+        for (var i = 0; i < items.length; i++) {
+            list.push(items[i].el);
         }
         return list;
     }
@@ -89,7 +148,7 @@
     function ensureVisibleInScrollParents(el) {
         if (!el) return;
         // Horizontal rail smooth centering
-        var hRail = el.closest('.tv-rail-track');
+        var hRail = closestEl(el, '.tv-rail-track, .quick-chips');
         if (hRail) {
             var elRect = el.getBoundingClientRect();
             var railRect = hRail.getBoundingClientRect();
@@ -100,8 +159,8 @@
             }
         }
 
-        // Vertical scroll container clearance (keep away from sticky top header)
-        var vScroll = el.closest('.tv-scroll-area');
+        // Vertical scroll container clearance (keep away from sticky top header & bottom edge)
+        var vScroll = closestEl(el, '.tv-scroll-area, .modal-body, .online-results-list');
         if (vScroll) {
             var rect = el.getBoundingClientRect();
             var cRect = vScroll.getBoundingClientRect();
@@ -112,13 +171,52 @@
             } else if (rect.bottom > cRect.bottom - botPad) {
                 vScroll.scrollTop += (rect.bottom - (cRect.bottom - botPad));
             }
-        } else {
+        } else if (typeof el.scrollIntoView === 'function') {
             try {
                 el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
             } catch (e) {
-                el.scrollIntoView(false);
+                try { el.scrollIntoView(false); } catch (err) {}
             }
         }
+    }
+
+    function captureFocusDescriptor(el) {
+        if (!el || !el.getAttribute) return null;
+        var focusKey = el.getAttribute('data-focus-key') ||
+            el.getAttribute('data-history-id') ||
+            el.getAttribute('data-portal-cat') ||
+            el.getAttribute('data-detail-srv') ||
+            el.getAttribute('data-detail-ep') || '';
+        var rowEl = closestEl(el, '[data-focus-row]');
+        var rowName = rowEl ? (rowEl.getAttribute('data-focus-row') || '') : '';
+        var containerEl = null;
+        var p = el.parentElement || el.parentNode;
+        while (p && p.nodeType === 1 && p !== document.body) {
+            if (p.id) {
+                containerEl = p;
+                break;
+            }
+            p = p.parentElement || p.parentNode;
+        }
+        var idxInContainer = 0;
+        if (containerEl && containerEl.querySelectorAll) {
+            var siblings = containerEl.querySelectorAll('[data-focusable="true"]');
+            for (var i = 0; i < siblings.length; i++) {
+                if (siblings[i] === el) {
+                    idxInContainer = i;
+                    break;
+                }
+            }
+        }
+        var viewEl = closestEl(el, '.tv-view');
+        return {
+            id: el.id || '',
+            focusKey: focusKey,
+            rowName: rowName,
+            containerId: containerEl ? containerEl.id : '',
+            indexInContainer: idxInContainer,
+            viewId: viewEl ? viewEl.id : ''
+        };
     }
 
     function setFocus(el, options) {
@@ -139,6 +237,7 @@
 
         currentEl = el;
         currentEl.classList.add('tv-focused');
+        lastFocusDescriptor = captureFocusDescriptor(currentEl);
 
         var zone = currentEl.getAttribute('data-zone');
         if (zone) {
@@ -171,28 +270,28 @@
             }
         }
 
-        // Special zone jump: pressing UP from topmost row in main view jumps cleanly to active nav item
-        if (direction === 'up' && root === document.body) {
-            var inNav = fromEl.closest('#top-nav');
-            if (inNav) return null;
+        // Special zone jump: pressing UP from topmost row in main view stays stopped at top-nav
+        var fromInNav = (root === document.body) ? closestEl(fromEl, '#top-nav') : null;
+        if (direction === 'up' && root === document.body && fromInNav) {
+            return null;
         }
 
-        var candidates = getFocusableElements(root);
-        if (candidates.length === 0) return null;
+        var candidateItems = getFocusableItemsWithRects(root);
+        if (candidateItems.length === 0) return null;
 
         var fromRect = fromEl.getBoundingClientRect();
         var fx = fromRect.left + fromRect.width / 2;
         var fy = fromRect.top + fromRect.height / 2;
-        var fromRow = fromEl.closest('[data-focus-row]');
+        var fromRow = closestEl(fromEl, '[data-focus-row]');
 
         var best = null;
         var bestScore = Infinity;
 
-        for (var i = 0; i < candidates.length; i++) {
-            var cand = candidates[i];
+        for (var i = 0; i < candidateItems.length; i++) {
+            var cand = candidateItems[i].el;
             if (cand === fromEl) continue;
 
-            var r = cand.getBoundingClientRect();
+            var r = candidateItems[i].rect;
             var cx = r.left + r.width / 2;
             var cy = r.top + r.height / 2;
             var dx = cx - fx;
@@ -223,7 +322,7 @@
 
             if (!isValid) continue;
 
-            var sameRow = fromRow && cand.closest('[data-focus-row]') === fromRow;
+            var sameRow = fromRow && closestEl(cand, '[data-focus-row]') === fromRow;
             var score;
 
             if (direction === 'left' || direction === 'right') {
@@ -237,13 +336,13 @@
             } else {
                 if (sameRow && (direction === 'up' || direction === 'down')) {
                     // Within a multi-row grid, allow vertical travel; within a 1D horizontal rail, skip same rail
-                    if (fromRow.classList.contains('tv-rail-track')) {
+                    if (fromRow.classList && fromRow.classList.contains('tv-rail-track')) {
                         continue;
                     }
                 }
                 score = primaryDist * 2.4 + crossDist * 0.85;
                 // Bonus if moving up into active nav button
-                if (direction === 'up' && cand.classList.contains('is-active') && cand.closest('#top-nav')) {
+                if (direction === 'up' && cand.classList && cand.classList.contains('is-active') && closestEl(cand, '#top-nav')) {
                     score -= 220;
                 }
             }
@@ -251,6 +350,14 @@
             if (score < bestScore) {
                 bestScore = score;
                 best = cand;
+            }
+        }
+
+        // When moving UP from main view content into #top-nav, always land on the active view's nav tab
+        if (best && direction === 'up' && root === document.body && !fromInNav && closestEl(best, '#top-nav')) {
+            var activeNav = document.querySelector ? document.querySelector('#top-nav .nav-pill.is-active') : null;
+            if (activeNav && isVisible(activeNav)) {
+                return activeNav;
             }
         }
 
@@ -358,7 +465,17 @@
             }
             return;
         }
-        currentEl.click();
+        var targetToClick = currentEl;
+        if (targetToClick.classList) {
+            targetToClick.classList.add('tv-pressing');
+            clearTimeout(pressFeedbackTimer);
+            pressFeedbackTimer = setTimeout(function () {
+                if (targetToClick && targetToClick.classList) {
+                    targetToClick.classList.remove('tv-pressing');
+                }
+            }, 130);
+        }
+        targetToClick.click();
     }
 
     function exitInputEditing() {
@@ -376,6 +493,7 @@
     function normalizeKeyEvent(e) {
         var code = e.keyCode || e.which;
         switch (code) {
+            case 9: return e.shiftKey ? 'TAB_PREV' : 'TAB_NEXT';
             case 37: return 'LEFT';
             case 38: return 'UP';
             case 39: return 'RIGHT';
@@ -463,6 +581,20 @@
             }
         }
 
+        if (action === 'TAB_NEXT' || action === 'TAB_PREV') {
+            e.preventDefault();
+            var tabScope = getActiveScopeRoot();
+            var tabItems = getFocusableElements(tabScope);
+            if (tabItems.length > 0) {
+                var curIdx = tabItems.indexOf(currentEl);
+                var nextIdx = action === 'TAB_NEXT'
+                    ? ((curIdx + 1) % tabItems.length)
+                    : ((curIdx <= 0 ? tabItems.length : curIdx) - 1);
+                setFocus(tabItems[nextIdx]);
+            }
+            return;
+        }
+
         if (action === 'LEFT') {
             e.preventDefault();
             moveFocus('left');
@@ -526,22 +658,43 @@
         setFocus: setFocus,
         focusFirst: focusFirstInScope,
         getCurrentFocus: function () { return currentEl; },
+        safeScrollBy: safeScrollBy,
         selectAllInputText: selectAllInputText,
         bindSelectAllOnPointerAndFocus: bindSelectAllOnPointerAndFocus,
 
         pushScope: function (id, rootEl) {
+            if (pendingScopeTimer) {
+                clearTimeout(pendingScopeTimer);
+                pendingScopeTimer = null;
+            }
+            var preservedRestoreEl = currentEl;
+            for (var i = 0; i < scopeStack.length; i++) {
+                if (scopeStack[i].id === id) {
+                    if (scopeStack[i].root && currentEl && scopeStack[i].root.contains && scopeStack[i].root.contains(currentEl)) {
+                        preservedRestoreEl = scopeStack[i].restoreEl;
+                    }
+                    break;
+                }
+            }
             scopeStack = scopeStack.filter(function (s) { return s.id !== id; });
             scopeStack.push({
                 id: id,
                 root: rootEl,
-                restoreEl: currentEl
+                restoreEl: preservedRestoreEl
             });
-            setTimeout(function () {
-                focusFirstInScope(rootEl);
+            pendingScopeTimer = setTimeout(function () {
+                pendingScopeTimer = null;
+                if (getActiveScopeRoot() === rootEl) {
+                    focusFirstInScope(rootEl);
+                }
             }, 20);
         },
 
         popScope: function (id) {
+            if (pendingScopeTimer) {
+                clearTimeout(pendingScopeTimer);
+                pendingScopeTimer = null;
+            }
             var popped = null;
             for (var i = scopeStack.length - 1; i >= 0; i--) {
                 if (!id || scopeStack[i].id === id) {
@@ -549,10 +702,11 @@
                     break;
                 }
             }
-            if (popped && popped.restoreEl && document.body.contains(popped.restoreEl) && isVisible(popped.restoreEl)) {
+            var activeRoot = getActiveScopeRoot();
+            if (popped && popped.restoreEl && document.body.contains(popped.restoreEl) && activeRoot.contains(popped.restoreEl) && isVisible(popped.restoreEl)) {
                 setFocus(popped.restoreEl);
             } else {
-                focusFirstInScope();
+                this.refreshFocus();
             }
         },
 
@@ -565,9 +719,55 @@
 
         refreshFocus: function () {
             var root = getActiveScopeRoot();
-            if (!currentEl || !document.body.contains(currentEl) || !root.contains(currentEl) || !isVisible(currentEl)) {
-                focusFirstInScope(root);
+            if (currentEl && document.body.contains(currentEl) && root.contains(currentEl) && isVisible(currentEl)) {
+                return true;
             }
+
+            // Attempt smart identity restoration after DOM re-render
+            var desc = lastFocusDescriptor;
+            if (desc && document.getElementById) {
+                if (desc.id) {
+                    var byId = document.getElementById(desc.id);
+                    if (byId && root.contains(byId) && isVisible(byId)) {
+                        return setFocus(byId, { skipScroll: true });
+                    }
+                }
+                if (desc.focusKey && root.querySelectorAll) {
+                    var keyCandidates = root.querySelectorAll('[data-focusable="true"]');
+                    for (var k = 0; k < keyCandidates.length; k++) {
+                        var kc = keyCandidates[k];
+                        var kVal = kc.getAttribute('data-focus-key') ||
+                            kc.getAttribute('data-history-id') ||
+                            kc.getAttribute('data-portal-cat') ||
+                            kc.getAttribute('data-detail-srv') ||
+                            kc.getAttribute('data-detail-ep') || '';
+                        if (kVal === desc.focusKey && isVisible(kc)) {
+                            return setFocus(kc, { skipScroll: true });
+                        }
+                    }
+                }
+                if (desc.containerId) {
+                    var cont = document.getElementById(desc.containerId);
+                    if (cont && root.contains(cont) && isVisible(cont)) {
+                        var contItems = getFocusableElements(cont);
+                        if (contItems.length > 0) {
+                            var targetIdx = Math.min(desc.indexInContainer || 0, contItems.length - 1);
+                            return setFocus(contItems[Math.max(0, targetIdx)], { skipScroll: true });
+                        }
+                    }
+                }
+                if (desc.viewId && root === document.body) {
+                    var viewNode = document.getElementById(desc.viewId);
+                    if (viewNode && viewNode.classList && viewNode.classList.contains('is-active')) {
+                        var viewItems = getFocusableElements(viewNode);
+                        if (viewItems.length > 0) {
+                            return setFocus(viewItems[0], { skipScroll: true });
+                        }
+                    }
+                }
+            }
+
+            return focusFirstInScope(root);
         }
     };
 
