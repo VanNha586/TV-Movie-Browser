@@ -35,6 +35,7 @@ files:
   - js/app.js
   - js/google-auth.js
   - js/hls.min.js
+  - js/ota.js
   - js/player.js
   - js/remote.js
   - js/resolver.js
@@ -68,7 +69,11 @@ excludes:
   - \.git/.*
   - \.gitignore
   - tests/*
+  - tools/*
+  - ota/*
   - start-pc-proxy.bat
+  - start-pc-ota-server.bat
+  - publish-ota.bat
   - js/main.js
   - webUnitTest/*
 

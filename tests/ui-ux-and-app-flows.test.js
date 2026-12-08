@@ -18,7 +18,7 @@ function runStaticTizenAudit() {
     var projectYaml = fs.readFileSync(path.join(ROOT, 'tizen_web_project.yaml'), 'utf8');
 
     // 1. All JS modules compile cleanly without syntax errors
-    ['js/storage.js', 'js/remote.js', 'js/resolver.js', 'js/google-auth.js', 'js/player.js', 'js/app.js', 'js/main.js', 'service/proxy-service.js'].forEach(function (rel) {
+    ['js/ota.js', 'js/storage.js', 'js/remote.js', 'js/resolver.js', 'js/google-auth.js', 'js/player.js', 'js/app.js', 'js/main.js', 'service/proxy-service.js', 'tools/ota-tool.js'].forEach(function (rel) {
         var code = fs.readFileSync(path.join(ROOT, rel), 'utf8');
         new vm.Script(code, { filename: rel });
     });

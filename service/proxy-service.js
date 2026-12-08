@@ -20,6 +20,7 @@ var http = require('http');
 var https = require('https');
 var urlMod = require('url');
 var zlib = require('zlib');
+var vm = require('vm');
 
 var DEFAULT_PORT = 8123;
 var DEFAULT_UA = 'Mozilla/5.0 (SMART-TV; LINUX; Tizen 8.0) AppleWebKit/537.36 (KHTML, like Gecko) 108.0.5359.1/8.0 TV Safari/537.36';
@@ -29,6 +30,8 @@ var MAX_REQ_BODY_BYTES = 2 * 1024 * 1024;
 var serverInstance = null;
 var lastActiveTargetOrigin = '';
 var oauthPendingTokens = {};
+var activeOtaServiceDelegate = null;
+var activeOtaServiceVersion = '';
 
 function cleanupExpiredOauthTokens() {
     var now = Date.now();
@@ -866,6 +869,188 @@ function handleProxiedUpstreamRequest(req, res, targetUrl, customReferer, proxyO
     });
 }
 
+function isTrustedOtaControlRequest(req, actualPort) {
+    var remoteAddr = String((req.socket && req.socket.remoteAddress) || (req.connection && req.connection.remoteAddress) || '');
+    if (remoteAddr && remoteAddr !== '127.0.0.1' && remoteAddr !== '::1' && remoteAddr !== '::ffff:127.0.0.1') {
+        return false;
+    }
+    if (String(req.headers['x-tv-ota-client'] || '') !== 'tv-movie-browser-shell') {
+        return false;
+    }
+    var reqOrigin = String(req.headers['origin'] || '');
+    var reqReferer = String(req.headers['referer'] || '');
+    // Strictly block proxied third-party website iframes running on http://127.0.0.1:8123 from touching /__ota/*
+    if ((reqOrigin && isSelfProxyTarget(reqOrigin, actualPort)) || (reqReferer && isSelfProxyTarget(reqReferer, actualPort))) {
+        return false;
+    }
+    return true;
+}
+
+function applyOtaServiceHotpatch(code, versionStr) {
+    if (!code || typeof code !== 'string' || code.length < 50) {
+        throw new Error('Empty or invalid proxy service code');
+    }
+    var modObj = { exports: {} };
+    var sandbox = {
+        module: modObj,
+        exports: modObj.exports,
+        require: require,
+        __filename: __filename,
+        __dirname: __dirname,
+        Buffer: Buffer,
+        process: process,
+        console: console,
+        setTimeout: setTimeout,
+        clearTimeout: clearTimeout,
+        setInterval: setInterval,
+        clearInterval: clearInterval,
+        __TV_PROXY_DISABLE_AUTOSTART__: true
+    };
+    sandbox.global = sandbox;
+    vm.runInNewContext(code, sandbox, { filename: 'ota-proxy-service.js', timeout: 4000 });
+    var exported = sandbox.module && sandbox.module.exports;
+    if (!exported || typeof exported.handleProxyHttpRequest !== 'function') {
+        throw new Error('Hot-patched service module must export handleProxyHttpRequest');
+    }
+    activeOtaServiceDelegate = exported.handleProxyHttpRequest;
+    activeOtaServiceVersion = String(versionStr || 'ota');
+    return activeOtaServiceVersion;
+}
+
+function resetOtaServiceHotpatch() {
+    activeOtaServiceDelegate = null;
+    activeOtaServiceVersion = '';
+}
+
+function getActiveOtaServiceVersion() {
+    return activeOtaServiceVersion || null;
+}
+
+function handleProxyHttpRequest(req, res, actualPort, runtimeMeta) {
+    var parsedReq;
+    try {
+        parsedReq = urlMod.parse(req.url || '/', true);
+    } catch (e) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ status: 'error', message: 'Malformed request URL' }));
+        return;
+    }
+
+    var pathname = parsedReq.pathname || '/';
+    var query = parsedReq.query || {};
+    var proxyOrigin = 'http://' + (req.headers.host || ('127.0.0.1:' + actualPort));
+    var otaVer = (runtimeMeta && runtimeMeta.otaVersion) || activeOtaServiceVersion || null;
+
+    if (pathname === '/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({
+            status: 'ok',
+            service: 'tv-movie-proxy',
+            port: actualPort,
+            node: process.version,
+            otaVersion: otaVer
+        }));
+        return;
+    }
+
+    if (pathname === '/oauth/callback' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(buildOauthCallbackHtml(), 'utf8');
+        return;
+    }
+
+    if (pathname === '/oauth/token-relay' && req.method === 'POST') {
+        collectRequestBody(req, function (bErr, bodyBuf) {
+            if (bErr || !bodyBuf) {
+                res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ status: 'error', message: 'Invalid OAuth payload' }));
+                return;
+            }
+            cleanupExpiredOauthTokens();
+            try {
+                var parsedBody = JSON.parse(bodyBuf.toString('utf8'));
+                var stKey = String(parsedBody.state || '').trim();
+                if (stKey) {
+                    var existingKeys = Object.keys(oauthPendingTokens);
+                    while (existingKeys.length >= 12) {
+                        delete oauthPendingTokens[existingKeys.shift()];
+                    }
+                    oauthPendingTokens[stKey] = {
+                        accessToken: String(parsedBody.accessToken || ''),
+                        expiresIn: parseInt(parsedBody.expiresIn || 3600, 10) || 3600,
+                        error: String(parsedBody.error || ''),
+                        ts: Date.now()
+                    };
+                }
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ status: 'ok' }));
+            } catch (parseErr) {
+                res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ status: 'error', message: 'Malformed JSON' }));
+            }
+        });
+        return;
+    }
+
+    if (pathname === '/oauth/poll' && req.method === 'GET') {
+        cleanupExpiredOauthTokens();
+        var pollState = String(query.state || '').trim();
+        if (!pollState || !Object.prototype.hasOwnProperty.call(oauthPendingTokens, pollState)) {
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ status: 'pending' }));
+            return;
+        }
+        var record = oauthPendingTokens[pollState];
+        delete oauthPendingTokens[pollState];
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        if (record.error) {
+            res.end(JSON.stringify({ status: 'error', error: record.error }));
+        } else {
+            res.end(JSON.stringify({
+                status: 'ok',
+                accessToken: record.accessToken,
+                expiresIn: record.expiresIn
+            }));
+        }
+        return;
+    }
+
+    if (pathname === '/raw' || pathname === '/proxy') {
+        var targetUrl = query.url ? String(query.url) : '';
+        var customReferer = query.referer ? String(query.referer) : '';
+        if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ status: 'error', message: 'Missing or invalid url query parameter' }));
+            return;
+        }
+        if (isSelfProxyTarget(targetUrl, actualPort)) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ status: 'error', message: 'Self-proxy loop blocked' }));
+            return;
+        }
+        if (pathname === '/proxy' && isGoogleAccountsUrl(targetUrl)) {
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(buildExternalGoogleAuthInterceptHtml(customReferer, targetUrl), 'utf8');
+            return;
+        }
+        handleProxiedUpstreamRequest(req, res, targetUrl, customReferer, proxyOrigin, pathname === '/proxy');
+        return;
+    }
+
+    // Catch-all fallback for root-relative SPA assets, APIs, Next.js `/_next/...`, `/favicon.ico`, or direct routes
+    var fallbackOrigin = inferCatchAllUpstreamOrigin(req);
+    if (fallbackOrigin) {
+        var catchAllTarget = fallbackOrigin + (req.url || '/');
+        var acceptHdr = String(req.headers['accept'] || '').toLowerCase();
+        var wantsHtmlDoc = req.method === 'GET' && acceptHdr.indexOf('text/html') !== -1;
+        handleProxiedUpstreamRequest(req, res, catchAllTarget, fallbackOrigin + '/', proxyOrigin, wantsHtmlDoc);
+        return;
+    }
+
+    res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ status: 'not_found' }));
+}
+
 function createProxyHttpServer(port) {
     var listenPort = (typeof port === 'number') ? port : DEFAULT_PORT;
 
@@ -878,126 +1063,54 @@ function createProxyHttpServer(port) {
             return;
         }
 
-        var parsedReq;
+        var rawPath = '/';
         try {
-            parsedReq = urlMod.parse(req.url || '/', true);
-        } catch (e) {
-            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-            res.end(JSON.stringify({ status: 'error', message: 'Malformed request URL' }));
-            return;
-        }
+            rawPath = urlMod.parse(req.url || '/').pathname || '/';
+        } catch (e) {}
 
-        var pathname = parsedReq.pathname || '/';
-        var query = parsedReq.query || {};
-        var proxyOrigin = 'http://' + (req.headers.host || ('127.0.0.1:' + actualPort));
-
-        if (pathname === '/health') {
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-            res.end(JSON.stringify({
-                status: 'ok',
-                service: 'tv-movie-proxy',
-                port: actualPort,
-                node: process.version
-            }));
-            return;
-        }
-
-        if (pathname === '/oauth/callback' && req.method === 'GET') {
-            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-            res.end(buildOauthCallbackHtml(), 'utf8');
-            return;
-        }
-
-        if (pathname === '/oauth/token-relay' && req.method === 'POST') {
+        // Local-only OTA hot-patch control endpoints (permanently anchored in outer .wgt shell)
+        if (rawPath === '/__ota/hotpatch' || rawPath === '/__ota/reset') {
+            if (req.method !== 'POST' || !isTrustedOtaControlRequest(req, actualPort)) {
+                res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ status: 'error', message: 'Forbidden OTA control request' }));
+                return;
+            }
+            if (rawPath === '/__ota/reset') {
+                resetOtaServiceHotpatch();
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ status: 'ok', otaVersion: null }));
+                return;
+            }
             collectRequestBody(req, function (bErr, bodyBuf) {
                 if (bErr || !bodyBuf) {
                     res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-                    res.end(JSON.stringify({ status: 'error', message: 'Invalid OAuth payload' }));
+                    res.end(JSON.stringify({ status: 'error', message: 'Invalid OTA hotpatch body' }));
                     return;
                 }
-                cleanupExpiredOauthTokens();
                 try {
-                    var parsedBody = JSON.parse(bodyBuf.toString('utf8'));
-                    var stKey = String(parsedBody.state || '').trim();
-                    if (stKey) {
-                        var existingKeys = Object.keys(oauthPendingTokens);
-                        while (existingKeys.length >= 12) {
-                            delete oauthPendingTokens[existingKeys.shift()];
-                        }
-                        oauthPendingTokens[stKey] = {
-                            accessToken: String(parsedBody.accessToken || ''),
-                            expiresIn: parseInt(parsedBody.expiresIn || 3600, 10) || 3600,
-                            error: String(parsedBody.error || ''),
-                            ts: Date.now()
-                        };
-                    }
+                    var payload = JSON.parse(bodyBuf.toString('utf8'));
+                    var appliedVer = applyOtaServiceHotpatch(payload.code, payload.version);
                     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-                    res.end(JSON.stringify({ status: 'ok' }));
-                } catch (parseErr) {
+                    res.end(JSON.stringify({ status: 'ok', otaVersion: appliedVer }));
+                } catch (patchErr) {
                     res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-                    res.end(JSON.stringify({ status: 'error', message: 'Malformed JSON' }));
+                    res.end(JSON.stringify({ status: 'error', message: String((patchErr && patchErr.message) || 'Hotpatch failed') }));
                 }
             });
             return;
         }
 
-        if (pathname === '/oauth/poll' && req.method === 'GET') {
-            cleanupExpiredOauthTokens();
-            var pollState = String(query.state || '').trim();
-            if (!pollState || !Object.prototype.hasOwnProperty.call(oauthPendingTokens, pollState)) {
-                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-                res.end(JSON.stringify({ status: 'pending' }));
+        if (activeOtaServiceDelegate) {
+            try {
+                activeOtaServiceDelegate(req, res, actualPort, { otaVersion: activeOtaServiceVersion });
                 return;
+            } catch (delegateErr) {
+                console.error('[TVMovieProxy] Hot-patched delegate threw error, falling back to factory handler:', delegateErr);
+                resetOtaServiceHotpatch();
             }
-            var record = oauthPendingTokens[pollState];
-            delete oauthPendingTokens[pollState];
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-            if (record.error) {
-                res.end(JSON.stringify({ status: 'error', error: record.error }));
-            } else {
-                res.end(JSON.stringify({
-                    status: 'ok',
-                    accessToken: record.accessToken,
-                    expiresIn: record.expiresIn
-                }));
-            }
-            return;
         }
 
-        if (pathname === '/raw' || pathname === '/proxy') {
-            var targetUrl = query.url ? String(query.url) : '';
-            var customReferer = query.referer ? String(query.referer) : '';
-            if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
-                res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-                res.end(JSON.stringify({ status: 'error', message: 'Missing or invalid url query parameter' }));
-                return;
-            }
-            if (isSelfProxyTarget(targetUrl, actualPort)) {
-                res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-                res.end(JSON.stringify({ status: 'error', message: 'Self-proxy loop blocked' }));
-                return;
-            }
-            if (pathname === '/proxy' && isGoogleAccountsUrl(targetUrl)) {
-                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-                res.end(buildExternalGoogleAuthInterceptHtml(customReferer, targetUrl), 'utf8');
-                return;
-            }
-            handleProxiedUpstreamRequest(req, res, targetUrl, customReferer, proxyOrigin, pathname === '/proxy');
-            return;
-        }
-
-        // Catch-all fallback for root-relative SPA assets, APIs, Next.js `/_next/...`, `/favicon.ico`, or direct routes
-        var fallbackOrigin = inferCatchAllUpstreamOrigin(req);
-        if (fallbackOrigin) {
-            var catchAllTarget = fallbackOrigin + (req.url || '/');
-            var acceptHdr = String(req.headers['accept'] || '').toLowerCase();
-            var wantsHtmlDoc = req.method === 'GET' && acceptHdr.indexOf('text/html') !== -1;
-            handleProxiedUpstreamRequest(req, res, catchAllTarget, fallbackOrigin + '/', proxyOrigin, wantsHtmlDoc);
-            return;
-        }
-
-        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ status: 'not_found' }));
+        handleProxyHttpRequest(req, res, actualPort, { otaVersion: null });
     });
 
     return srv;
@@ -1048,7 +1161,9 @@ function stopProxyServer(callback) {
 }
 
 // Auto-start when run directly via `node service/proxy-service.js` OR loaded inside Tizen Web Service runtime
-if (require.main === module || (typeof tizen !== 'undefined')) {
+var disableAutostart = (typeof __TV_PROXY_DISABLE_AUTOSTART__ !== 'undefined' && __TV_PROXY_DISABLE_AUTOSTART__) ||
+    (typeof global !== 'undefined' && global.__TV_PROXY_DISABLE_AUTOSTART__);
+if (!disableAutostart && (require.main === module || (typeof tizen !== 'undefined'))) {
     startProxyServer(DEFAULT_PORT);
 }
 
@@ -1059,6 +1174,10 @@ module.exports = {
     isSelfProxyTarget: isSelfProxyTarget,
     startProxyServer: startProxyServer,
     stopProxyServer: stopProxyServer,
+    handleProxyHttpRequest: handleProxyHttpRequest,
+    applyOtaServiceHotpatch: applyOtaServiceHotpatch,
+    resetOtaServiceHotpatch: resetOtaServiceHotpatch,
+    getActiveOtaServiceVersion: getActiveOtaServiceVersion,
     rewriteProxiedHtml: rewriteProxiedHtml,
     stripFrameBlockingHeaders: stripFrameBlockingHeaders,
     // Samsung Tizen Web Service standard lifecycle callbacks

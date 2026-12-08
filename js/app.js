@@ -40,6 +40,7 @@
         close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
         wifiOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/><path d="M10.71 5.05A16 16 0 0 1 22.58 9"/><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>',
         download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+        cloudUpdate: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/><polyline points="8 13 12 17 16 13"/><line x1="12" y1="9" x2="12" y2="17"/></svg>',
         sort: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5h10M11 9h7M11 13h4"/><polyline points="3 17 6 20 9 17"/><path d="M6 18V4"/></svg>',
         search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
         google: '<svg viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>'
@@ -3355,6 +3356,315 @@
         });
     }
 
+    function getSafeOtaStatus() {
+        if (window.TVOTA && typeof window.TVOTA.getStatus === 'function') {
+            return window.TVOTA.getStatus();
+        }
+        return {
+            factoryVersion: '1.3.0',
+            codeVersion: '1.3.0',
+            bootMode: 'factory',
+            isOtaActive: false,
+            runningVersion: '1.3.0',
+            runningBuildId: '',
+            runningFingerprint: '',
+            runningSource: 'wgt',
+            installedAt: 0,
+            installedNotes: '',
+            checking: false,
+            installing: false,
+            progressPercent: 0,
+            progressLabel: '',
+            latestUpdate: null,
+            hasAvailableUpdate: false,
+            lastError: '',
+            lastRollbackReason: '',
+            config: {
+                githubUrl: 'https://raw.githubusercontent.com/VanNha586/TV-Movie-Browser/master',
+                githubToken: '',
+                lanUrl: '',
+                autoCheck: true
+            }
+        };
+    }
+
+    function syncOtaHeaderAndNavIndicators() {
+        var otaSt = getSafeOtaStatus();
+        var settingsNavBtn = document.querySelector('#top-nav [data-nav="settings"]');
+        if (settingsNavBtn && settingsNavBtn.classList) {
+            settingsNavBtn.classList.toggle('has-ota-badge', Boolean(otaSt.hasAvailableUpdate));
+        }
+        var brandSub = document.querySelector('.brand-sub');
+        if (brandSub) {
+            brandSub.textContent = 'Samsung Tizen Edition • v' + (otaSt.runningVersion || '1.3.0') + (otaSt.isOtaActive ? ' (OTA)' : '');
+        }
+    }
+
+    function openOtaUpdateModal() {
+        if (!window.TVOTA) {
+            showToast('Mô-đun cập nhật OTA chưa sẵn sàng trên môi trường này.');
+            return;
+        }
+
+        var otaSt = window.TVOTA.getStatus();
+        var cfg = otaSt.config;
+        var latest = otaSt.latestUpdate;
+        var hasNew = Boolean(otaSt.hasAvailableUpdate && latest);
+
+        var modeBadgeText = otaSt.isOtaActive
+            ? ('Đang chạy bản OTA (' + (otaSt.runningSource === 'lan' ? 'Mạng LAN' : 'GitHub') + ') • Gốc .wgt: v' + otaSt.factoryVersion)
+            : ('Đang chạy Bản gốc (.wgt v' + otaSt.factoryVersion + ')');
+
+        var statusInitialText = hasNew
+            ? ('Đã có bản cập nhật mới v' + latest.version + ' từ ' + (latest.sourceType === 'lan' ? 'Máy tính LAN' : 'GitHub') + '! Ấn "Cập nhật ngay" để tải về TV.')
+            : (otaSt.lastError
+                ? ('Thông báo: ' + otaSt.lastError)
+                : 'Chỉ cần ấn nút Cập nhật bên dưới, Tivi sẽ tự tải bản mới về bộ nhớ và khởi động lại ngay (không cần cắm máy tính nạp lại file .wgt).');
+
+        var notesInitialText = (hasNew && latest.notes)
+            ? ('Nội dung bản mới: ' + latest.notes)
+            : (otaSt.isOtaActive && otaSt.installedNotes ? ('Ghi chú bản đang chạy: ' + otaSt.installedNotes) : '');
+
+        openModal({
+            title: 'Cập nhật Ứng dụng Trực tiếp trên TV (OTA)',
+            bodyHtml:
+                '<div class="ota-status-banner">' +
+                    '<div class="ota-badge-row">' +
+                        '<div style="font-size:19px;font-weight:800;color:#FFFFFF;">Phiên bản hiện tại: <span style="color:#38BDF8;">v' + escHtml(otaSt.runningVersion) + '</span>' +
+                            (otaSt.runningFingerprint ? (' <span style="font-size:13px;color:#94A3B8;font-weight:500;">(#' + escHtml(otaSt.runningFingerprint) + ')</span>') : '') +
+                        '</div>' +
+                        '<span class="ota-mode-pill' + (otaSt.isOtaActive ? ' is-ota' : '') + '">' + escHtml(modeBadgeText) + '</span>' +
+                    '</div>' +
+                    '<div id="ota-modal-status-text" style="font-size:14px;color:' + (hasNew ? '#FDE68A' : (otaSt.lastError ? '#FDA4AF' : '#CBD5E1')) + ';line-height:1.45;">' +
+                        escHtml(statusInitialText) +
+                    '</div>' +
+                    '<div id="ota-modal-notes" class="' + (notesInitialText ? '' : 'is-hidden') + '" style="font-size:13px;color:#6EE7B7;">' +
+                        escHtml(notesInitialText) +
+                    '</div>' +
+                    '<div id="ota-modal-progress-wrap" class="ota-progress-wrap' + (otaSt.installing ? '' : ' is-hidden') + '">' +
+                        '<div class="ota-progress-track"><div id="ota-modal-progress-fill" class="ota-progress-fill" style="width:' + (otaSt.progressPercent || 0) + '%;"></div></div>' +
+                        '<div id="ota-modal-progress-label" style="font-size:13px;color:#93C5FD;">' + escHtml(otaSt.progressLabel || 'Đang chuẩn bị...') + '</div>' +
+                    '</div>' +
+                '</div>' +
+                '<div class="ota-action-stack" data-focus-row="ota-primary-actions">' +
+                    '<div class="ota-action-row">' +
+                        '<button type="button" id="btn-ota-update-github" class="btn-primary" data-focusable="true" data-autofocus="true">' +
+                            '<span class="btn-icon">' + SVG_ICONS.cloudUpdate + '</span>' +
+                            '<span id="lbl-ota-update-github">' + (hasNew && latest.sourceType === 'github' ? ('Cập nhật ngay lên v' + escHtml(latest.version) + ' (GitHub)') : 'Cập nhật ngay từ GitHub') + '</span>' +
+                        '</button>' +
+                        '<button type="button" id="btn-ota-update-lan" class="btn-accent-outline" data-focusable="true">' +
+                            '<span class="btn-icon">' + SVG_ICONS.tv + '</span>' +
+                            '<span>Cập nhật nhanh từ PC (Mạng LAN)</span>' +
+                        '</button>' +
+                    '</div>' +
+                    '<div class="ota-action-row">' +
+                        '<button type="button" id="btn-ota-check-only" class="btn-ghost btn-sm" data-focusable="true">' +
+                            '<span class="btn-icon">' + SVG_ICONS.refresh + '</span>' +
+                            '<span>Kiểm tra phiên bản mới</span>' +
+                        '</button>' +
+                        '<button type="button" id="btn-ota-toggle-autocheck" class="btn-ghost btn-sm" data-focusable="true">' +
+                            '<span id="lbl-ota-autocheck">Tự kiểm tra khi mở App: ' + (cfg.autoCheck ? 'ĐANG BẬT' : 'ĐANG TẮT') + '</span>' +
+                        '</button>' +
+                        '<button type="button" id="btn-ota-toggle-advanced" class="btn-ghost btn-sm" data-focusable="true">' +
+                            '<span>Cấu hình IP LAN &amp; Nguồn GitHub</span>' +
+                        '</button>' +
+                    '</div>' +
+                    (otaSt.isOtaActive
+                        ? ('<button type="button" id="btn-ota-rollback" class="btn-danger-outline btn-sm" data-focusable="true">' +
+                                '<span>Khôi phục về bản gốc (.wgt v' + escHtml(otaSt.factoryVersion) + ')</span>' +
+                           '</button>')
+                        : '') +
+                '</div>' +
+                '<div id="ota-advanced-panel" class="ota-advanced-panel is-hidden">' +
+                    '<div class="form-field">' +
+                        '<label class="form-label" for="f-ota-lan-url">Địa chỉ IP Máy tính LAN (Khi bật start-pc-ota-server.bat trên PC)</label>' +
+                        '<input id="f-ota-lan-url" type="text" class="tv-input" data-focusable="true" placeholder="VD: 192.168.1.15 (tự động nhận cổng 8124)" value="' + escHtml(cfg.lanUrl || '') + '" />' +
+                    '</div>' +
+                    '<div class="form-field">' +
+                        '<label class="form-label" for="f-ota-github-url">Nguồn cập nhật GitHub (Nhánh chứa mã nguồn)</label>' +
+                        '<input id="f-ota-github-url" type="text" class="tv-input" data-focusable="true" placeholder="https://raw.githubusercontent.com/VanNha586/TV-Movie-Browser/master" value="' + escHtml(cfg.githubUrl || '') + '" />' +
+                    '</div>' +
+                    '<div class="form-field">' +
+                        '<label class="form-label" for="f-ota-github-token">GitHub Token (Chỉ điền nếu kho GitHub để chế độ Riêng tư / Private)</label>' +
+                        '<input id="f-ota-github-token" type="password" class="tv-input" data-focusable="true" placeholder="Để trống nếu kho GitHub là Public" value="' + escHtml(cfg.githubToken || '') + '" />' +
+                    '</div>' +
+                    '<div style="display:flex;justify-content:flex-end;">' +
+                        '<button type="button" id="btn-ota-save-config" class="btn-primary btn-sm" data-focusable="true">Lưu cấu hình nguồn</button>' +
+                    '</div>' +
+                '</div>',
+            onMount: function () {
+                var statusEl = document.getElementById('ota-modal-status-text');
+                var notesEl = document.getElementById('ota-modal-notes');
+                var progWrap = document.getElementById('ota-modal-progress-wrap');
+                var progFill = document.getElementById('ota-modal-progress-fill');
+                var progLabel = document.getElementById('ota-modal-progress-label');
+                var advPanel = document.getElementById('ota-advanced-panel');
+                var lanInput = document.getElementById('f-ota-lan-url');
+                var ghInput = document.getElementById('f-ota-github-url');
+                var tokInput = document.getElementById('f-ota-github-token');
+                var ghBtnLbl = document.getElementById('lbl-ota-update-github');
+
+                function readAndSaveFormConfig() {
+                    return window.TVOTA.updateConfig({
+                        lanUrl: lanInput ? lanInput.value.trim() : cfg.lanUrl,
+                        githubUrl: ghInput ? ghInput.value.trim() : cfg.githubUrl,
+                        githubToken: tokInput ? tokInput.value.trim() : cfg.githubToken
+                    });
+                }
+
+                function setBusyProgress(pct, label) {
+                    if (progWrap) progWrap.classList.remove('is-hidden');
+                    if (progFill) progFill.style.width = Math.max(0, Math.min(100, pct || 0)) + '%';
+                    if (progLabel) progLabel.textContent = label || '';
+                }
+
+                function triggerInstallFromSource(sourceKind) {
+                    var updatedCfg = readAndSaveFormConfig();
+                    if (sourceKind === 'lan' && !updatedCfg.lanUrl) {
+                        if (advPanel) advPanel.classList.remove('is-hidden');
+                        if (statusEl) {
+                            statusEl.style.color = '#FDE68A';
+                            statusEl.textContent = 'Hãy nhập địa chỉ IP máy tính đang chạy start-pc-ota-server.bat (VD: 192.168.1.15) vào ô bên dưới rồi bấm lại Cập nhật!';
+                        }
+                        if (lanInput) window.TVRemote.setFocus(lanInput);
+                        showToast('Vui lòng nhập IP máy tính LAN trước khi cập nhật qua LAN');
+                        return;
+                    }
+
+                    if (statusEl) {
+                        statusEl.style.color = '#93C5FD';
+                        statusEl.textContent = sourceKind === 'lan'
+                            ? ('Đang tải gói cập nhật trực tiếp từ PC (' + updatedCfg.lanUrl + ')...')
+                            : 'Đang kết nối GitHub & tải bản cập nhật mới về TV...';
+                    }
+                    setBusyProgress(8, 'Đang kết nối máy chủ cập nhật...');
+
+                    window.TVOTA.downloadAndInstallUpdate({
+                        source: sourceKind,
+                        config: updatedCfg,
+                        onProgress: function (p) {
+                            setBusyProgress(p.percent, p.label);
+                        }
+                    }).then(function (res) {
+                        if (!res || !res.ok) {
+                            if (progWrap) progWrap.classList.add('is-hidden');
+                            var errMsg = (res && res.error) || 'Không thể tải bản cập nhật.';
+                            if (statusEl) {
+                                statusEl.style.color = '#FDA4AF';
+                                statusEl.textContent = 'Lỗi cập nhật: ' + errMsg;
+                            }
+                            if (errMsg.indexOf('Private') !== -1 && advPanel) {
+                                advPanel.classList.remove('is-hidden');
+                            }
+                            showToast(errMsg);
+                            return;
+                        }
+                        setBusyProgress(100, 'Đã cập nhật thành công lên v' + res.version + '! Đang tải lại giao diện TV...');
+                        if (statusEl) {
+                            statusEl.style.color = '#6EE7B7';
+                            statusEl.textContent = 'Cập nhật thành công lên v' + res.version + '! Ứng dụng đang tự khởi động lại...';
+                        }
+                        showToast('Đã cập nhật thành công lên v' + res.version + '!');
+                    });
+                }
+
+                document.getElementById('btn-ota-update-github').addEventListener('click', function () {
+                    triggerInstallFromSource('github');
+                });
+
+                document.getElementById('btn-ota-update-lan').addEventListener('click', function () {
+                    triggerInstallFromSource('lan');
+                });
+
+                document.getElementById('btn-ota-check-only').addEventListener('click', function () {
+                    var updatedCfg = readAndSaveFormConfig();
+                    if (statusEl) {
+                        statusEl.style.color = '#93C5FD';
+                        statusEl.textContent = 'Đang kiểm tra phiên bản mới nhất trên GitHub...';
+                    }
+                    window.TVOTA.checkForUpdate({ source: 'github', config: updatedCfg }).then(function (res) {
+                        if (!res || !res.ok) {
+                            var errMsg = (res && res.error) || 'Không kiểm tra được phiên bản.';
+                            if (statusEl) {
+                                statusEl.style.color = '#FDA4AF';
+                                statusEl.textContent = errMsg;
+                            }
+                            if (errMsg.indexOf('Private') !== -1 && advPanel) {
+                                advPanel.classList.remove('is-hidden');
+                            }
+                            showToast(errMsg);
+                            return;
+                        }
+                        if (res.hasUpdate && res.manifest) {
+                            if (statusEl) {
+                                statusEl.style.color = '#FDE68A';
+                                statusEl.textContent = 'Phát hiện bản cập nhật mới v' + res.remoteVersion + '! Ấn "Cập nhật ngay từ GitHub" để tải về TV.';
+                            }
+                            if (notesEl && res.manifest.notes) {
+                                notesEl.classList.remove('is-hidden');
+                                notesEl.textContent = 'Nội dung bản mới: ' + res.manifest.notes;
+                            }
+                            if (ghBtnLbl) {
+                                ghBtnLbl.textContent = 'Cập nhật ngay lên v' + res.remoteVersion + ' (GitHub)';
+                            }
+                            showToast('Đã có bản cập nhật mới v' + res.remoteVersion + '!');
+                        } else {
+                            if (statusEl) {
+                                statusEl.style.color = '#6EE7B7';
+                                statusEl.textContent = 'TV đang ở phiên bản mới nhất trên GitHub (v' + (res.remoteVersion || otaSt.runningVersion) + '). Bạn vẫn có thể bấm "Cập nhật ngay" nếu muốn nạp lại code mới nhất.';
+                            }
+                            showToast('Ứng dụng đang ở phiên bản mới nhất (v' + (res.remoteVersion || otaSt.runningVersion) + ')');
+                        }
+                    });
+                });
+
+                document.getElementById('btn-ota-toggle-autocheck').addEventListener('click', function () {
+                    var cur = window.TVOTA.getConfig();
+                    var nextVal = !cur.autoCheck;
+                    window.TVOTA.updateConfig({ autoCheck: nextVal });
+                    var lbl = document.getElementById('lbl-ota-autocheck');
+                    if (lbl) lbl.textContent = 'Tự kiểm tra khi mở App: ' + (nextVal ? 'ĐANG BẬT' : 'ĐANG TẮT');
+                    showToast(nextVal ? 'Đã bật tự động kiểm tra cập nhật khi mở App' : 'Đã tắt tự động kiểm tra cập nhật');
+                });
+
+                document.getElementById('btn-ota-toggle-advanced').addEventListener('click', function () {
+                    if (!advPanel) return;
+                    var hidden = advPanel.classList.toggle('is-hidden');
+                    if (!hidden && lanInput) {
+                        if (lanInput.value === '' && cfg.lanUrl) lanInput.value = cfg.lanUrl;
+                        window.TVRemote.setFocus(lanInput);
+                    }
+                });
+
+                var saveCfgBtn = document.getElementById('btn-ota-save-config');
+                if (saveCfgBtn) {
+                    saveCfgBtn.addEventListener('click', function () {
+                        var saved = readAndSaveFormConfig();
+                        if (lanInput) lanInput.value = saved.lanUrl;
+                        if (ghInput) ghInput.value = saved.githubUrl;
+                        showToast('Đã lưu cấu hình nguồn cập nhật OTA!');
+                    });
+                }
+
+                var rollbackBtn = document.getElementById('btn-ota-rollback');
+                if (rollbackBtn) {
+                    rollbackBtn.addEventListener('click', function () {
+                        if (statusEl) {
+                            statusEl.style.color = '#FDE68A';
+                            statusEl.textContent = 'Đang khôi phục về phiên bản gốc trong gói .wgt (v' + otaSt.factoryVersion + ')...';
+                        }
+                        window.TVOTA.rollbackToFactory().then(function () {
+                            showToast('Đã khôi phục về bản gốc v' + otaSt.factoryVersion + '!');
+                        });
+                    });
+                }
+            },
+            buttons: [
+                { label: 'Đóng', className: 'btn-ghost' }
+            ]
+        });
+    }
+
     function renderSettingsView() {
         var panel = document.getElementById('settings-controls-panel');
         var s = window.TVStorage.getSettings();
@@ -3363,6 +3673,8 @@
         var kbUsed = diag ? Math.max(1, Math.round((diag.approxBytes || 0) / 1024)) : 0;
         var proxyUp = window.TVResolver && window.TVResolver.isProxyReady && window.TVResolver.isProxyReady();
         var isOff = window.TVResolver && window.TVResolver.isOffline && window.TVResolver.isOffline();
+        var otaSt = getSafeOtaStatus();
+        var otaLatest = otaSt.latestUpdate;
 
         document.getElementById('settings-storage-summary').textContent =
             'Đang lưu: ' + st.websites.length + ' website • ' + st.movies.length + ' bộ phim • ' + st.history.length + ' lịch sử (~' + kbUsed + ' KB) • ' +
@@ -3371,8 +3683,32 @@
         var gSigned = window.TVGoogleAuth && window.TVGoogleAuth.isSignedIn();
         var gUser = gSigned ? window.TVGoogleAuth.getUser() : null;
 
+        var otaSubText = otaSt.hasAvailableUpdate && otaLatest
+            ? ('Đã có bản cập nhật mới v' + escHtml(otaLatest.version) + ' • Bấm OK để tải về TV & cập nhật ngay!')
+            : (otaSt.isOtaActive
+                ? ('Đang chạy v' + escHtml(otaSt.runningVersion) + ' (Đã cập nhật OTA • Bản gốc .wgt: v' + escHtml(otaSt.factoryVersion) + ')')
+                : ('Đang chạy v' + escHtml(otaSt.runningVersion) + ' • Tự tải bản mới về Tivi qua GitHub hoặc mạng LAN không cần nạp lại .wgt'));
+
+        var otaPillClass = otaSt.hasAvailableUpdate
+            ? 'setting-value-pill is-ota-alert'
+            : ('setting-value-pill' + (otaSt.isOtaActive ? ' is-on' : ''));
+
+        var otaPillLabel = otaSt.hasAvailableUpdate && otaLatest
+            ? ('CÓ BẢN MỚI v' + escHtml(otaLatest.version))
+            : (otaSt.isOtaActive ? ('OTA v' + escHtml(otaSt.runningVersion)) : 'Kiểm tra &amp; Cập nhật');
+
         panel.innerHTML =
-            '<h2 class="card-section-title">Trình phát Video &amp; Tài khoản</h2>' +
+            '<h2 class="card-section-title">Cập nhật Hệ thống, Trình phát &amp; Tài khoản</h2>' +
+            '<button type="button" id="set-ota-update" class="setting-item-btn" data-focusable="true">' +
+                '<div style="display:flex;align-items:center;gap:12px;">' +
+                    '<span style="width:28px;height:28px;border-radius:8px;background:rgba(56,189,248,0.18);color:#38BDF8;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;">' + SVG_ICONS.cloudUpdate + '</span>' +
+                    '<div>' +
+                        '<div class="setting-label-main">Cập nhật ứng dụng trực tiếp trên TV (OTA)</div>' +
+                        '<div class="setting-label-sub">' + otaSubText + '</div>' +
+                    '</div>' +
+                '</div>' +
+                '<span class="' + otaPillClass + '">' + otaPillLabel + '</span>' +
+            '</button>' +
             '<button type="button" id="set-google-account" class="setting-item-btn" data-focusable="true">' +
                 '<div style="display:flex;align-items:center;gap:12px;">' +
                     '<span style="width:28px;height:28px;border-radius:50%;background:#FFFFFF;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;">' + SVG_ICONS.google + '</span>' +
@@ -3416,6 +3752,9 @@
                 '<span class="setting-value-pill">Khôi phục</span>' +
             '</button>';
 
+        document.getElementById('set-ota-update').addEventListener('click', function () {
+            openOtaUpdateModal();
+        });
         document.getElementById('set-google-account').addEventListener('click', function () {
             openGoogleAccountModal();
         });
@@ -3894,8 +4233,19 @@
             });
         }
 
+        if (window.TVOTA && typeof window.TVOTA.subscribe === 'function') {
+            window.TVOTA.subscribe(function () {
+                syncOtaHeaderAndNavIndicators();
+                if (currentView === 'settings' && !modalOpen) {
+                    renderSettingsView();
+                    window.TVRemote.refreshFocus();
+                }
+            });
+        }
+
         window.TVIcons.hydrate(document);
         syncHeaderGoogleBadge();
+        syncOtaHeaderAndNavIndicators();
         syncOmniboxIndicator('');
         syncInSiteSearchContext('portal://phim-moi');
         updateClock();
@@ -4017,6 +4367,23 @@
             var splashEl = document.getElementById('app-boot-splash');
             if (splashEl) {
                 splashEl.classList.add('is-dismissed');
+            }
+            if (window.TVOTA && typeof window.TVOTA.markBootHealthy === 'function') {
+                window.TVOTA.markBootHealthy();
+                var bootOtaSt = window.TVOTA.getStatus();
+                if (bootOtaSt.lastRollbackReason) {
+                    showToast(bootOtaSt.lastRollbackReason);
+                    if (window.TVOTA.clearRollbackNotice) window.TVOTA.clearRollbackNotice();
+                } else if (bootOtaSt.config && bootOtaSt.config.autoCheck !== false) {
+                    setTimeout(function () {
+                        if (!window.TVOTA) return;
+                        window.TVOTA.checkForUpdate({ source: 'github', silent: true }).then(function (chk) {
+                            if (chk && chk.ok && chk.hasUpdate) {
+                                showToast('Đã có bản cập nhật mới v' + chk.remoteVersion + '! Vào Cài đặt → Cập nhật ứng dụng để tải về.');
+                            }
+                        });
+                    }, 3500);
+                }
             }
             setTimeout(function () {
                 var heroResume = document.getElementById('btn-hero-resume') || document.getElementById('btn-hero-open-browser');
