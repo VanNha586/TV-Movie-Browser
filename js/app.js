@@ -37,7 +37,10 @@
         volMute: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>',
         volDown: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="16" y1="12" x2="22" y2="12"/></svg>',
         volUp: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="19" y1="9" x2="19" y2="15"/><line x1="16" y1="12" x2="22" y2="12"/></svg>',
-        close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>'
+        close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+        wifiOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/><path d="M10.71 5.05A16 16 0 0 1 22.58 9"/><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>',
+        download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+        sort: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5h10M11 9h7M11 13h4"/><polyline points="3 17 6 20 9 17"/><path d="M6 18V4"/></svg>'
     };
 
     window.TVIcons = {
@@ -65,10 +68,58 @@
     var toastTimer = null;
     var modalOpen = false;
 
-    // Browser Mode History Stack
+    // Browser Mode History Stack & Async Guards
     var browserHistory = [];
     var browserIndex = -1;
     var detectedVideoUrl = '';
+    var portalRequestToken = 0;
+    var EPISODE_CHUNK_SIZE = 50;
+    var portalEpSortDesc = false;
+    var managerEpChunkIdx = 0;
+    var managerEpSortDesc = false;
+
+    function buildSkeletonGridHtml(count) {
+        var n = count || 6;
+        var html = '';
+        for (var i = 0; i < n; i++) {
+            html +=
+                '<div class="skeleton-card" aria-hidden="true">' +
+                    '<div class="skeleton-thumb"></div>' +
+                    '<div class="skeleton-lines">' +
+                        '<div class="skeleton-line"></div>' +
+                        '<div class="skeleton-line is-short"></div>' +
+                    '</div>' +
+                '</div>';
+        }
+        return html;
+    }
+
+    function syncBrowserNavButtonsState() {
+        var backBtn = document.getElementById('btn-browser-back');
+        var fwdBtn = document.getElementById('btn-browser-forward');
+        if (backBtn) backBtn.classList.toggle('is-muted-action', browserIndex <= 0);
+        if (fwdBtn) fwdBtn.classList.toggle('is-muted-action', browserIndex >= browserHistory.length - 1);
+    }
+
+    function updateNetworkStatusBadge(showAlertToast) {
+        var pill = document.getElementById('network-status-pill');
+        var text = document.getElementById('network-status-text');
+        var isOffline = window.TVResolver && typeof window.TVResolver.isOffline === 'function'
+            ? window.TVResolver.isOffline()
+            : (typeof window.navigator !== 'undefined' && window.navigator.onLine === false);
+        if (pill) {
+            pill.classList.toggle('is-offline', isOffline);
+            pill.classList.toggle('is-online', !isOffline);
+        }
+        if (text) {
+            text.textContent = isOffline
+                ? 'Mất kết nối mạng • Kiểm tra Wi-Fi/LAN'
+                : 'OK: Chọn • Back: Quay lại';
+        }
+        if (showAlertToast) {
+            showToast(isOffline ? 'TV vừa mất kết nối Internet — bạn vẫn xem được thông tin Tủ phim đã lưu' : 'Đã khôi phục kết nối Internet trên TV!');
+        }
+    }
 
     var SITE_ICON_CHOICES = ['film', 'tv', 'play', 'globe', 'star', 'flame'];
     var SITE_COLOR_CHOICES = ['#E11D48', '#F97316', '#0EA5E9', '#10B981', '#8B5CF6', '#EAB308'];
@@ -462,14 +513,11 @@
             if (recentSubEl) {
                 recentSubEl.textContent = homeRecentRemoveMode
                     ? 'Đang bật chế độ xóa lẻ: Bấm OK vào thẻ phim bất kỳ để xóa riêng mục đó (bấm Back hoặc Xong để thoát)'
-                    : 'Tiếp tục xem ngay từ vị trí đã dừng • Bấm X trên góc thẻ hoặc chọn "Xóa từng mục" để xóa lẻ';
+                    : 'Tiếp tục xem ngay từ vị trí đã dừng • Bấm Phím Đỏ trên Remote hoặc chọn "Xóa từng mục" để xóa lẻ';
             }
 
             for (var i = 0; i < history.length; i++) {
                 (function (item) {
-                    var wrap = document.createElement('div');
-                    wrap.className = 'media-card-wrap';
-
                     var card = document.createElement('button');
                     card.type = 'button';
                     card.className = 'media-card' + (homeRecentRemoveMode ? ' is-remove-mode' : '');
@@ -482,7 +530,7 @@
                             '<span class="card-badge-top">' + escHtml(item.episodeName) + '</span>' +
                             (homeRecentRemoveMode
                                 ? '<div class="remove-mode-overlay"><span class="remove-mode-pill">Bấm OK để xóa</span></div>'
-                                : '') +
+                                : '<span class="card-remote-hint">Phím Đỏ: Xóa</span>') +
                             '<div class="card-progress-bottom"><span style="width:' + (item.percent || 0) + '%"></span></div>' +
                         '</div>' +
                         '<div class="media-body">' +
@@ -502,21 +550,7 @@
                         }
                     });
 
-                    var quickDelBtn = document.createElement('button');
-                    quickDelBtn.type = 'button';
-                    quickDelBtn.className = 'card-quick-del';
-                    quickDelBtn.title = 'Xóa riêng mục này khỏi Đã xem gần đây';
-                    quickDelBtn.setAttribute('aria-label', 'Xóa ' + item.movieTitle);
-                    quickDelBtn.innerHTML = SVG_ICONS.close;
-                    quickDelBtn.addEventListener('click', function (ev) {
-                        ev.stopPropagation();
-                        window.TVStorage.removeHistoryItem(item.id);
-                        showToast('Đã xóa "' + item.movieTitle + '" khỏi Đã xem gần đây');
-                    });
-
-                    wrap.appendChild(card);
-                    wrap.appendChild(quickDelBtn);
-                    recentRail.appendChild(wrap);
+                    recentRail.appendChild(card);
                 })(history[i]);
             }
         }
@@ -541,6 +575,7 @@
                 card.type = 'button';
                 card.className = 'media-card';
                 card.setAttribute('data-focusable', 'true');
+                card.setAttribute('data-focus-key', 'home-mov-' + mov.id);
                 card.innerHTML =
                     '<div class="media-thumb">' +
                         createPosterHtml(mov.title, mov.poster, mov.backdropColor) +
@@ -587,6 +622,7 @@
                 btn.type = 'button';
                 btn.className = 'site-rail-card';
                 btn.setAttribute('data-focusable', 'true');
+                btn.setAttribute('data-focus-key', 'home-site-' + site.id);
                 btn.innerHTML =
                     '<div class="site-avatar" style="background:' + escHtml(site.color || '#E11D48') + '">' +
                         window.TVIcons.get(site.icon) +
@@ -806,6 +842,8 @@
             ? ('Kết quả tìm kiếm: "' + escHtml(searchQuery) + '"')
             : ('Kho Phim Trực Tuyến • Trang ' + pg);
 
+        var reqToken = ++portalRequestToken;
+
         surface.innerHTML =
             '<div class="portal-cat-bar" data-focus-row="portal-cats">' +
                 '<div class="portal-cat-tabs">' + tabsHtml + '</div>' +
@@ -817,7 +855,7 @@
             '</div>' +
             '<div style="margin-bottom:14px;font-size:16px;font-weight:700;color:#CBD5E1;">' + headingText + '</div>' +
             '<div id="portal-movies-grid" class="portal-grid">' +
-                '<div class="empty-state-box" style="grid-column:1/-1;">Đang tải danh sách phim HD...</div>' +
+                buildSkeletonGridHtml(6) +
             '</div>';
 
         var catBtns = surface.querySelectorAll('[data-portal-cat]');
@@ -859,10 +897,59 @@
             : window.TVResolver.fetchPortalFeed(catId, pg);
 
         loader.then(function (items) {
+            if (reqToken !== portalRequestToken) return;
             var grid = document.getElementById('portal-movies-grid');
             if (!grid) return;
             if (!items || items.length === 0) {
-                grid.innerHTML = '<div class="empty-state-box" style="grid-column:1/-1;">Không tìm thấy phim phù hợp. Hãy thử từ khóa khác!</div>';
+                var netErr = window.TVResolver && window.TVResolver.getLastNetworkError ? window.TVResolver.getLastNetworkError() : null;
+                var isOff = window.TVResolver && window.TVResolver.isOffline ? window.TVResolver.isOffline() : false;
+                if (isOff || netErr) {
+                    grid.innerHTML =
+                        '<div class="state-panel state-panel--error" style="grid-column:1/-1;">' +
+                            '<div class="state-icon-ring">' + SVG_ICONS.wifiOff + '</div>' +
+                            '<div class="state-title">' + escHtml(netErr ? netErr.message : 'Không thể kết nối mạng Internet') + '</div>' +
+                            '<p class="state-desc">Vui lòng kiểm tra kết nối Wi-Fi / dây mạng LAN trên TV Samsung rồi thử tải lại, hoặc mở các bộ phim đã lưu trong Tủ phim của bạn.</p>' +
+                            '<div class="state-actions" data-focus-row="portal-err-actions">' +
+                                '<button type="button" id="btn-portal-err-retry" class="btn-primary" data-focusable="true">' +
+                                    '<span class="btn-icon">' + SVG_ICONS.refresh + '</span><span>Thử kết nối lại</span>' +
+                                '</button>' +
+                                '<button type="button" id="btn-portal-err-library" class="btn-ghost" data-focusable="true">' +
+                                    '<span class="btn-icon">' + SVG_ICONS.film + '</span><span>Mở Tủ phim đã lưu</span>' +
+                                '</button>' +
+                            '</div>' +
+                        '</div>';
+                    var retryBtn = document.getElementById('btn-portal-err-retry');
+                    if (retryBtn) {
+                        retryBtn.addEventListener('click', function () {
+                            if (window.TVResolver && window.TVResolver.clearCache) window.TVResolver.clearCache();
+                            renderPortalCategoryView(catId, pg, searchQuery);
+                        });
+                    }
+                    var libBtn = document.getElementById('btn-portal-err-library');
+                    if (libBtn) {
+                        libBtn.addEventListener('click', function () {
+                            switchView('movies', true);
+                        });
+                    }
+                } else {
+                    grid.innerHTML =
+                        '<div class="state-panel" style="grid-column:1/-1;">' +
+                            '<div class="state-icon-ring">' + SVG_ICONS.film + '</div>' +
+                            '<div class="state-title">Không tìm thấy phim phù hợp</div>' +
+                            '<p class="state-desc">Không có kết quả nào khớp với từ khóa của bạn. Hãy thử nhập tên phim ngắn gọn hơn hoặc quay về Kho Phim Mới.</p>' +
+                            '<div class="state-actions" data-focus-row="portal-empty-actions">' +
+                                '<button type="button" id="btn-portal-empty-reset" class="btn-primary" data-focusable="true">' +
+                                    '<span class="btn-icon">' + SVG_ICONS.flame + '</span><span>Xem Kho Phim Mới</span>' +
+                                '</button>' +
+                            '</div>' +
+                        '</div>';
+                    var resetBtn = document.getElementById('btn-portal-empty-reset');
+                    if (resetBtn) {
+                        resetBtn.addEventListener('click', function () {
+                            navigateBrowserTo('portal://phim-moi', true);
+                        });
+                    }
+                }
                 return;
             }
             grid.innerHTML = '';
@@ -906,12 +993,21 @@
         if (!surface || !detail || !detail.servers || detail.servers.length === 0) return;
 
         var activeSrvIdx = window.TVResolver.pickBestServerIndex(detail.servers, preferAudio);
+        var activeChunkIdx = -1;
 
-        function drawServer(srvIdx) {
+        function drawServer(srvIdx, requestedChunkIdx) {
             activeSrvIdx = srvIdx;
             var srv = detail.servers[srvIdx];
             var targetEpIdx = window.TVResolver.findEpisodeIndexByNumber(srv.episodes, preferEpisodeNumber);
             var targetEp = srv.episodes[targetEpIdx] || srv.episodes[0];
+            var totalEps = srv.episodes.length;
+            var totalChunks = Math.max(1, Math.ceil(totalEps / EPISODE_CHUNK_SIZE));
+
+            if (typeof requestedChunkIdx === 'number' && requestedChunkIdx >= 0 && requestedChunkIdx < totalChunks) {
+                activeChunkIdx = requestedChunkIdx;
+            } else if (activeChunkIdx < 0 || activeChunkIdx >= totalChunks) {
+                activeChunkIdx = Math.floor(targetEpIdx / EPISODE_CHUNK_SIZE);
+            }
 
             var srvTabsHtml = '';
             for (var s = 0; s < detail.servers.length; s++) {
@@ -921,8 +1017,40 @@
                     '</button>';
             }
 
+            var rangeBarHtml = '';
+            if (totalEps > EPISODE_CHUNK_SIZE) {
+                var rangeTabs = '';
+                for (var c = 0; c < totalChunks; c++) {
+                    var cStart = c * EPISODE_CHUNK_SIZE + 1;
+                    var cEnd = Math.min(totalEps, (c + 1) * EPISODE_CHUNK_SIZE);
+                    rangeTabs +=
+                        '<button type="button" class="btn-chip btn-sm' + (c === activeChunkIdx ? ' is-selected' : '') + '" data-focusable="true" data-focus-key="pchunk-' + c + '" data-ep-chunk="' + c + '">' +
+                            'Tập ' + cStart + ' – ' + cEnd +
+                        '</button>';
+                }
+                rangeBarHtml =
+                    '<div class="ep-range-bar" data-focus-row="portal-ep-ranges">' +
+                        '<div class="ep-range-tabs">' + rangeTabs + '</div>' +
+                        '<button type="button" id="btn-portal-ep-sort" class="btn-ghost btn-sm" data-focusable="true">' +
+                            '<span class="btn-icon">' + SVG_ICONS.sort + '</span>' +
+                            '<span>' + (portalEpSortDesc ? 'Thứ tự: Mới → Cũ' : 'Thứ tự: Tập 1 → Mới') + '</span>' +
+                        '</button>' +
+                    '</div>';
+            }
+
+            var startIdx = activeChunkIdx * EPISODE_CHUNK_SIZE;
+            var endIdx = Math.min(totalEps, startIdx + EPISODE_CHUNK_SIZE);
+            var indices = [];
+            for (var idx = startIdx; idx < endIdx; idx++) {
+                indices.push(idx);
+            }
+            if (portalEpSortDesc) {
+                indices.reverse();
+            }
+
             var epButtonsHtml = '';
-            for (var e = 0; e < srv.episodes.length; e++) {
+            for (var p = 0; p < indices.length; p++) {
+                var e = indices[p];
                 epButtonsHtml +=
                     '<button type="button" class="portal-ep-pill' + (e === targetEpIdx ? ' is-target' : '') + '" data-focusable="true" data-detail-ep="' + e + '">' +
                         escHtml(srv.episodes[e].name) +
@@ -969,6 +1097,7 @@
                     '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;" data-focus-row="portal-srv-tabs">' +
                         srvTabsHtml +
                     '</div>' +
+                    rangeBarHtml +
                     '<div class="portal-ep-grid">' + epButtonsHtml + '</div>' +
                 '</div>';
 
@@ -1003,7 +1132,29 @@
             var srvBtns = surface.querySelectorAll('[data-detail-srv]');
             for (var sb = 0; sb < srvBtns.length; sb++) {
                 srvBtns[sb].addEventListener('click', function (ev) {
+                    activeChunkIdx = -1;
                     drawServer(parseInt(ev.currentTarget.getAttribute('data-detail-srv'), 10));
+                    window.TVRemote.refreshFocus();
+                });
+            }
+
+            var chunkBtns = surface.querySelectorAll('[data-ep-chunk]');
+            for (var cb = 0; cb < chunkBtns.length; cb++) {
+                chunkBtns[cb].addEventListener('click', function (ev) {
+                    var cIdx = parseInt(ev.currentTarget.getAttribute('data-ep-chunk'), 10);
+                    drawServer(srvIdx, cIdx);
+                    var restoredChunk = surface.querySelector('[data-ep-chunk="' + cIdx + '"]');
+                    if (restoredChunk) window.TVRemote.setFocus(restoredChunk);
+                });
+            }
+
+            var sortBtn = document.getElementById('btn-portal-ep-sort');
+            if (sortBtn) {
+                sortBtn.addEventListener('click', function () {
+                    portalEpSortDesc = !portalEpSortDesc;
+                    drawServer(srvIdx, activeChunkIdx);
+                    var restoredSort = document.getElementById('btn-portal-ep-sort');
+                    if (restoredSort) window.TVRemote.setFocus(restoredSort);
                 });
             }
 
@@ -1019,7 +1170,7 @@
                 });
             }
 
-            if (currentView === 'browser' && !modalOpen && !window.TVPlayer.isOpen()) {
+            if (typeof requestedChunkIdx !== 'number' && currentView === 'browser' && !modalOpen && !window.TVPlayer.isOpen()) {
                 window.TVRemote.setFocus(playBtn);
             }
         }
@@ -1136,13 +1287,51 @@
                 browserHistory.push(trimmed);
                 browserIndex = browserHistory.length - 1;
             }
+            syncBrowserNavButtonsState();
             if (route.indexOf('movie/') === 0) {
                 var slug = route.slice(6);
+                var detailToken = ++portalRequestToken;
                 var s = showPortalSurface();
-                if (s) s.innerHTML = '<div class="empty-state-box">Đang tải thông tin phim &amp; danh sách tập...</div>';
+                if (s) {
+                    s.innerHTML =
+                        '<div class="state-panel">' +
+                            '<div class="spinner-ring"></div>' +
+                            '<div class="state-title">Đang tải thông tin phim &amp; danh sách tập...</div>' +
+                        '</div>';
+                }
                 window.TVResolver.fetchMovieDetail(slug).then(function (detail) {
-                    if (detail) renderPortalMovieDetail(detail, null, '', '');
-                    else renderPortalCategoryView('phim-moi', 1, null);
+                    if (detailToken !== portalRequestToken) return;
+                    if (detail) {
+                        renderPortalMovieDetail(detail, null, '', '');
+                    } else if (s) {
+                        s.innerHTML =
+                            '<div class="state-panel state-panel--error">' +
+                                '<div class="state-icon-ring">' + SVG_ICONS.wifiOff + '</div>' +
+                                '<div class="state-title">Không thể tải chi tiết bộ phim này</div>' +
+                                '<p class="state-desc">Kết nối mạng bị gián đoạn hoặc máy chủ nguồn phim đang bận. Bạn có thể bấm Thử lại hoặc quay về Kho Phim.</p>' +
+                                '<div class="state-actions">' +
+                                    '<button type="button" id="btn-detail-err-retry" class="btn-primary" data-focusable="true">' +
+                                        '<span class="btn-icon">' + SVG_ICONS.refresh + '</span><span>Thử tải lại phim</span>' +
+                                    '</button>' +
+                                    '<button type="button" id="btn-detail-err-back" class="btn-ghost" data-focusable="true">' +
+                                        '<span class="btn-icon">' + SVG_ICONS.arrowLeft + '</span><span>Quay về Kho Phim</span>' +
+                                    '</button>' +
+                                '</div>' +
+                            '</div>';
+                        var rBtn = document.getElementById('btn-detail-err-retry');
+                        if (rBtn) {
+                            rBtn.addEventListener('click', function () {
+                                navigateBrowserTo('portal://movie/' + slug, false);
+                            });
+                            window.TVRemote.setFocus(rBtn);
+                        }
+                        var bBtn = document.getElementById('btn-detail-err-back');
+                        if (bBtn) {
+                            bBtn.addEventListener('click', function () {
+                                navigateBrowserTo('portal://phim-moi', true);
+                            });
+                        }
+                    }
                 });
                 return;
             }
@@ -1188,6 +1377,7 @@
             browserHistory.push(clean);
             browserIndex = browserHistory.length - 1;
         }
+        syncBrowserNavButtonsState();
 
         // 4. HHKungfu 3D Native TV Source Adapter (Hướng 1 — zero ads, full D-pad & 1080P/4K servers!)
         if (forceMode !== 'proxy-web' && forceMode !== true && window.TVResolver && typeof window.TVResolver.parseHHKungfuUrl === 'function') {
@@ -1625,21 +1815,31 @@
 
     function openSaveLinkToEpisodeModal(prefillUrl) {
         var movies = window.TVStorage.getMovies();
-        var optionsHtml = '<option value="__new__">+ Tạo bộ phim mới...</option>';
-        for (var i = 0; i < movies.length; i++) {
-            optionsHtml += '<option value="' + escHtml(movies[i].id) + '">' + escHtml(movies[i].title) + ' (' + movies[i].episodes.length + ' tập)</option>';
-        }
+        var selectedTargetId = movies.length > 0 ? movies[0].id : '__new__';
         var defaultUrl = isDirectVideoStreamUrl(prefillUrl) ? prefillUrl : '';
+
+        var choicesHtml = '';
+        for (var i = 0; i < movies.length; i++) {
+            var isFirst = movies[i].id === selectedTargetId;
+            choicesHtml +=
+                '<button type="button" class="tv-choice-pill' + (isFirst ? ' is-selected' : '') + '" data-focusable="true" data-quick-movie-id="' + escHtml(movies[i].id) + '">' +
+                    escHtml(movies[i].title) + ' (' + movies[i].episodes.length + ' tập)' +
+                '</button>';
+        }
+        choicesHtml +=
+            '<button type="button" class="tv-choice-pill' + (selectedTargetId === '__new__' ? ' is-selected' : '') + '" data-focusable="true" data-quick-movie-id="__new__">' +
+                '+ Tạo bộ phim mới...' +
+            '</button>';
 
         openModal({
             title: 'Lưu Link Video vào Danh sách Tập phim',
             bodyHtml:
                 '<div class="form-field">' +
-                    '<label class="form-label" for="quick-ep-movie">Chọn bộ phim</label>' +
-                    '<select id="quick-ep-movie" class="tv-input" data-focusable="true">' + optionsHtml + '</select>' +
+                    '<span class="form-label">Chọn bộ phim (Dùng phím mũi tên + OK trên Remote)</span>' +
+                    '<div id="quick-ep-movie-choices" class="tv-choice-grid" data-focus-row="quick-movie-pick">' + choicesHtml + '</div>' +
                 '</div>' +
-                '<div id="quick-new-movie-wrap" class="form-field is-hidden">' +
-                    '<label class="form-label" for="quick-new-movie-title">Tên bộ phim mới</label>' +
+                '<div id="quick-new-movie-wrap" class="form-field' + (selectedTargetId === '__new__' ? '' : ' is-hidden') + '">' +
+                    '<label class="form-label" for="quick-new-movie-title">Tên bộ phim mới *</label>' +
                     '<input id="quick-new-movie-title" type="text" class="tv-input" data-focusable="true" placeholder="Nhập tên bộ phim..." />' +
                 '</div>' +
                 '<div class="form-field">' +
@@ -1650,18 +1850,28 @@
                     '<label class="form-label" for="quick-ep-url">Địa chỉ Video (.mp4 / .m3u8)</label>' +
                     '<input id="quick-ep-url" type="url" class="tv-input" data-focusable="true" data-autofocus="true" placeholder="https://..." value="' + escHtml(defaultUrl) + '" />' +
                 '</div>',
-            onMount: function () {
-                var sel = document.getElementById('quick-ep-movie');
+            onMount: function (body) {
                 var wrap = document.getElementById('quick-new-movie-wrap');
-                if (movies.length > 0) sel.value = movies[0].id;
+                var choiceBtns = body.querySelectorAll('[data-quick-movie-id]');
                 function sync() {
-                    wrap.classList.toggle('is-hidden', sel.value !== '__new__');
-                    var m = window.TVStorage.getMovieById(sel.value);
+                    wrap.classList.toggle('is-hidden', selectedTargetId !== '__new__');
+                    for (var b = 0; b < choiceBtns.length; b++) {
+                        var match = choiceBtns[b].getAttribute('data-quick-movie-id') === selectedTargetId;
+                        choiceBtns[b].classList.toggle('is-selected', match);
+                    }
+                    var m = window.TVStorage.getMovieById(selectedTargetId);
                     if (m) {
                         document.getElementById('quick-ep-name').value = 'Tập ' + (m.episodes.length + 1);
+                    } else {
+                        document.getElementById('quick-ep-name').value = 'Tập 1';
                     }
                 }
-                sel.addEventListener('change', sync);
+                for (var c = 0; c < choiceBtns.length; c++) {
+                    choiceBtns[c].addEventListener('click', function (ev) {
+                        selectedTargetId = ev.currentTarget.getAttribute('data-quick-movie-id');
+                        sync();
+                    });
+                }
                 sync();
             },
             buttons: [
@@ -1670,15 +1880,14 @@
                     label: 'Lưu Tập Phim',
                     className: 'btn-primary',
                     onClick: function () {
-                        var selVal = document.getElementById('quick-ep-movie').value;
                         var epName = document.getElementById('quick-ep-name').value.trim();
                         var epUrl = window.TVStorage.normalizeUrl(document.getElementById('quick-ep-url').value);
                         if (!epUrl) {
                             showToast('Vui lòng nhập địa chỉ URL video');
                             return;
                         }
-                        var targetMovieId = selVal;
-                        if (selVal === '__new__') {
+                        var targetMovieId = selectedTargetId;
+                        if (selectedTargetId === '__new__') {
                             var newTitle = document.getElementById('quick-new-movie-title').value.trim();
                             if (!newTitle) {
                                 showToast('Vui lòng nhập tên bộ phim mới');
@@ -1716,9 +1925,23 @@
         if (movies.length === 0) {
             listPanel.innerHTML = '<div class="empty-state-box">Chưa có bộ phim nào trong danh mục này.</div>';
             detailPanel.innerHTML =
-                '<div class="empty-state-box">' +
-                    '<p style="font-size:18px;margin-bottom:14px;">Bấm <strong>"Thêm bộ phim mới"</strong> để tạo danh sách tập phim của riêng bạn.</p>' +
+                '<div class="state-panel">' +
+                    '<div class="state-icon-ring">' + SVG_ICONS.film + '</div>' +
+                    '<div class="state-title">' + (movieFilterFavOnly ? 'Chưa có bộ phim yêu thích nào' : 'Tủ phim cá nhân đang trống') + '</div>' +
+                    '<p class="state-desc">Bạn có thể tìm &amp; nhập trọn bộ phim Online (HLS) tự động hoặc tạo bộ phim thủ công để lưu tiến độ từng tập trên TV.</p>' +
+                    '<div class="state-actions">' +
+                        '<button type="button" id="btn-movies-empty-online" class="btn-primary" data-focusable="true">' +
+                            '<span class="btn-icon">' + SVG_ICONS.compass + '</span><span>Tìm Phim Online (HLS)</span>' +
+                        '</button>' +
+                        '<button type="button" id="btn-movies-empty-manual" class="btn-ghost" data-focusable="true">' +
+                            '<span class="btn-icon">' + SVG_ICONS.plus + '</span><span>Thêm thủ công</span>' +
+                        '</button>' +
+                    '</div>' +
                 '</div>';
+            var empOn = document.getElementById('btn-movies-empty-online');
+            if (empOn) empOn.addEventListener('click', function () { openOnlineSearchModal(''); });
+            var empMan = document.getElementById('btn-movies-empty-manual');
+            if (empMan) empMan.addEventListener('click', function () { openMovieModal(null); });
             return;
         }
 
@@ -1726,6 +1949,7 @@
         if (!selectedMovie || (movieFilterFavOnly && !selectedMovie.favorite)) {
             selectedMovie = movies[0];
             selectedMovieId = selectedMovie.id;
+            managerEpChunkIdx = 0;
         }
 
         for (var i = 0; i < movies.length; i++) {
@@ -1734,6 +1958,7 @@
                 item.type = 'button';
                 item.className = 'movie-list-item' + (mov.id === selectedMovie.id ? ' is-selected' : '');
                 item.setAttribute('data-focusable', 'true');
+                item.setAttribute('data-focus-key', 'master-mov-' + mov.id);
                 item.innerHTML =
                     '<div class="movie-mini-poster">' + createPosterHtml(mov.title, mov.poster, mov.backdropColor) + '</div>' +
                     '<div style="min-width:0;flex:1;">' +
@@ -1742,8 +1967,12 @@
                     '</div>' +
                     (mov.favorite ? '<span style="color:#F43F5E;">' + SVG_ICONS.heartFill + '</span>' : '');
                 item.addEventListener('click', function () {
-                    selectedMovieId = mov.id;
+                    if (selectedMovieId !== mov.id) {
+                        selectedMovieId = mov.id;
+                        managerEpChunkIdx = 0;
+                    }
                     renderMoviesView();
+                    window.TVRemote.refreshFocus();
                 });
                 listPanel.appendChild(item);
             })(movies[i]);
@@ -1830,7 +2059,62 @@
             return;
         }
 
-        for (var eIdx = 0; eIdx < eps.length; eIdx++) {
+        var totalEpChunks = Math.max(1, Math.ceil(eps.length / EPISODE_CHUNK_SIZE));
+        if (managerEpChunkIdx < 0 || managerEpChunkIdx >= totalEpChunks) {
+            managerEpChunkIdx = 0;
+        }
+
+        if (eps.length > EPISODE_CHUNK_SIZE) {
+            var mRangeBar = document.createElement('div');
+            mRangeBar.className = 'ep-range-bar';
+            mRangeBar.setAttribute('data-focus-row', 'mgr-ep-ranges');
+            var mTabsHtml = '';
+            for (var mc = 0; mc < totalEpChunks; mc++) {
+                var mStart = mc * EPISODE_CHUNK_SIZE + 1;
+                var mEnd = Math.min(eps.length, (mc + 1) * EPISODE_CHUNK_SIZE);
+                mTabsHtml +=
+                    '<button type="button" class="btn-chip btn-sm' + (mc === managerEpChunkIdx ? ' is-selected' : '') + '" data-focusable="true" data-focus-key="mchunk-' + mc + '" data-mgr-chunk="' + mc + '">' +
+                        'Tập ' + mStart + ' – ' + mEnd +
+                    '</button>';
+            }
+            mRangeBar.innerHTML =
+                '<div class="ep-range-tabs">' + mTabsHtml + '</div>' +
+                '<button type="button" id="btn-mgr-ep-sort" class="btn-ghost btn-sm" data-focusable="true">' +
+                    '<span class="btn-icon">' + SVG_ICONS.sort + '</span>' +
+                    '<span>' + (managerEpSortDesc ? 'Thứ tự: Mới → Cũ' : 'Thứ tự: Tập 1 → Mới') + '</span>' +
+                '</button>';
+            epContainer.appendChild(mRangeBar);
+
+            var mChunkBtns = mRangeBar.querySelectorAll('[data-mgr-chunk]');
+            for (var mb = 0; mb < mChunkBtns.length; mb++) {
+                mChunkBtns[mb].addEventListener('click', function (ev) {
+                    managerEpChunkIdx = parseInt(ev.currentTarget.getAttribute('data-mgr-chunk'), 10);
+                    renderMoviesView();
+                    window.TVRemote.refreshFocus();
+                });
+            }
+            var mSortBtn = document.getElementById('btn-mgr-ep-sort');
+            if (mSortBtn) {
+                mSortBtn.addEventListener('click', function () {
+                    managerEpSortDesc = !managerEpSortDesc;
+                    renderMoviesView();
+                    window.TVRemote.refreshFocus();
+                });
+            }
+        }
+
+        var sliceStart = managerEpChunkIdx * EPISODE_CHUNK_SIZE;
+        var sliceEnd = Math.min(eps.length, sliceStart + EPISODE_CHUNK_SIZE);
+        var epIndices = [];
+        for (var ei = sliceStart; ei < sliceEnd; ei++) {
+            epIndices.push(ei);
+        }
+        if (managerEpSortDesc) {
+            epIndices.reverse();
+        }
+
+        for (var pIdx = 0; pIdx < epIndices.length; pIdx++) {
+            var eIdx = epIndices[pIdx];
             (function (ep, index) {
                 var prog = window.TVStorage.getEpisodeProgress(selectedMovie.id, ep.id);
                 var row = document.createElement('div');
@@ -2013,7 +2297,19 @@
         grid.innerHTML = '';
 
         if (websites.length === 0) {
-            grid.innerHTML = '<div class="empty-state-box">Bạn chưa lưu website nào. Bấm <strong>"Thêm website mới"</strong> để bắt đầu.</div>';
+            grid.innerHTML =
+                '<div class="state-panel" style="grid-column:1/-1;">' +
+                    '<div class="state-icon-ring">' + SVG_ICONS.globe + '</div>' +
+                    '<div class="state-title">Bạn chưa lưu website xem phim nào</div>' +
+                    '<p class="state-desc">Lưu địa chỉ trang web yêu thích để mở nhanh ngay trên TV qua Local Proxy và Chuột ảo điều khiển bằng Remote.</p>' +
+                    '<div class="state-actions">' +
+                        '<button type="button" id="btn-sites-empty-add" class="btn-primary" data-focusable="true">' +
+                            '<span class="btn-icon">' + SVG_ICONS.plus + '</span><span>Thêm website mới</span>' +
+                        '</button>' +
+                    '</div>' +
+                '</div>';
+            var addEmp = document.getElementById('btn-sites-empty-add');
+            if (addEmp) addEmp.addEventListener('click', function () { openWebsiteModal(null); });
             return;
         }
 
@@ -2034,16 +2330,16 @@
                     '</div>' +
                     '<div class="website-note">' + escHtml(site.note || 'Website xem phim cá nhân') + '</div>' +
                     '<div class="website-card-actions">' +
-                        '<button type="button" class="btn-primary btn-sm site-open-btn" data-focusable="true">' +
+                        '<button type="button" class="btn-primary btn-sm site-open-btn" data-focusable="true" data-focus-key="site-open-' + escHtml(site.id) + '">' +
                             '<span class="btn-icon">' + SVG_ICONS.compass + '</span><span>Mở Website</span>' +
                         '</button>' +
-                        '<button type="button" class="icon-btn site-fav-btn" data-focusable="true" aria-label="Yêu thích" style="color:' + (site.favorite ? '#F43F5E' : '#CBD5E1') + '">' +
+                        '<button type="button" class="icon-btn site-fav-btn" data-focusable="true" data-focus-key="site-fav-' + escHtml(site.id) + '" aria-label="Yêu thích" style="color:' + (site.favorite ? '#F43F5E' : '#CBD5E1') + '">' +
                             (site.favorite ? SVG_ICONS.heartFill : SVG_ICONS.heart) +
                         '</button>' +
-                        '<button type="button" class="icon-btn site-edit-btn" data-focusable="true" aria-label="Chỉnh sửa">' +
+                        '<button type="button" class="icon-btn site-edit-btn" data-focusable="true" data-focus-key="site-edit-' + escHtml(site.id) + '" aria-label="Chỉnh sửa">' +
                             SVG_ICONS.edit +
                         '</button>' +
-                        '<button type="button" class="icon-btn site-del-btn" data-focusable="true" aria-label="Xóa website">' +
+                        '<button type="button" class="icon-btn site-del-btn" data-focusable="true" data-focus-key="site-del-' + escHtml(site.id) + '" aria-label="Xóa website">' +
                             SVG_ICONS.trash +
                         '</button>' +
                     '</div>';
@@ -2166,7 +2462,19 @@
         container.innerHTML = '';
 
         if (history.length === 0) {
-            container.innerHTML = '<div class="empty-state-box">Chưa có lịch sử xem phim nào trên TV.</div>';
+            container.innerHTML =
+                '<div class="state-panel">' +
+                    '<div class="state-icon-ring">' + SVG_ICONS.clock + '</div>' +
+                    '<div class="state-title">Chưa có lịch sử xem phim trên TV</div>' +
+                    '<p class="state-desc">Khi bạn xem bất kỳ tập phim nào, ứng dụng sẽ tự động lưu lại vị trí từng giây tại đây để lần sau mở lại ngay lập tức.</p>' +
+                    '<div class="state-actions">' +
+                        '<button type="button" id="btn-hist-empty-explore" class="btn-primary" data-focusable="true">' +
+                            '<span class="btn-icon">' + SVG_ICONS.compass + '</span><span>Khám phá Kho Phim Ngay</span>' +
+                        '</button>' +
+                    '</div>' +
+                '</div>';
+            var expBtn = document.getElementById('btn-hist-empty-explore');
+            if (expBtn) expBtn.addEventListener('click', function () { switchView('browser', true); });
             return;
         }
 
@@ -2216,13 +2524,48 @@
     /* ==========================================================================
        10. SETTINGS VIEW (Section 4, 7, 8)
        ========================================================================== */
+    function openBackupRestoreModal() {
+        var exported = window.TVStorage.exportBackupJson();
+        openModal({
+            title: 'Sao lưu & Phục hồi dữ liệu (JSON)',
+            bodyHtml:
+                '<p style="font-size:14px;color:#CBD5E1;">Toàn bộ danh sách Website, Tủ phim, Tập phim, Tiến độ xem và Cài đặt được đóng gói dưới dạng JSON. Bạn có thể sao chép để lưu trữ hoặc dán bản sao lưu vào ô dưới rồi bấm <strong>Phục hồi dữ liệu</strong>:</p>' +
+                '<div class="form-field">' +
+                    '<label class="form-label" for="f-backup-json">Dữ liệu JSON Sao lưu / Phục hồi</label>' +
+                    '<textarea id="f-backup-json" class="tv-textarea" style="min-height:210px;font-family:monospace;font-size:13px;" data-focusable="true">' + escHtml(exported) + '</textarea>' +
+                '</div>',
+            buttons: [
+                { label: 'Đóng', className: 'btn-ghost', autofocus: true },
+                {
+                    label: 'Phục hồi dữ liệu từ JSON',
+                    className: 'btn-primary',
+                    onClick: function () {
+                        var raw = document.getElementById('f-backup-json').value;
+                        try {
+                            window.TVStorage.importBackupJson(raw);
+                            closeModal();
+                            showToast('Đã phục hồi dữ liệu sao lưu thành công!');
+                        } catch (err) {
+                            showToast('Lỗi JSON: ' + (err && err.message ? err.message : 'Định dạng không hợp lệ'));
+                        }
+                    }
+                }
+            ]
+        });
+    }
+
     function renderSettingsView() {
         var panel = document.getElementById('settings-controls-panel');
         var s = window.TVStorage.getSettings();
         var st = window.TVStorage.getState();
+        var diag = window.TVStorage.getDiagnostics ? window.TVStorage.getDiagnostics() : null;
+        var kbUsed = diag ? Math.max(1, Math.round((diag.approxBytes || 0) / 1024)) : 0;
+        var proxyUp = window.TVResolver && window.TVResolver.isProxyReady && window.TVResolver.isProxyReady();
+        var isOff = window.TVResolver && window.TVResolver.isOffline && window.TVResolver.isOffline();
 
         document.getElementById('settings-storage-summary').textContent =
-            'Đang lưu trên TV: ' + st.websites.length + ' website • ' + st.movies.length + ' bộ phim • ' + st.history.length + ' mục lịch sử (IndexedDB + LocalStorage).';
+            'Đang lưu: ' + st.websites.length + ' website • ' + st.movies.length + ' bộ phim • ' + st.history.length + ' lịch sử (~' + kbUsed + ' KB) • ' +
+            'Local Proxy: ' + (proxyUp ? 'Sẵn sàng (8123)' : 'Chế độ trực tiếp') + ' • Mạng: ' + (isOff ? 'Mất kết nối' : 'Trực tuyến');
 
         panel.innerHTML =
             '<h2 class="card-section-title">Trình phát Video &amp; Dữ liệu</h2>' +
@@ -2239,12 +2582,20 @@
                 '<span class="setting-value-pill">' + (s.seekStep || 10) + ' giây</span>' +
             '</button>' +
             '<button type="button" id="set-videofit" class="setting-item-btn" data-focusable="true">' +
-                '<div><div class="setting-label-main">Tỷ lệ khung hình Video mặc định</div><div class="setting-label-sub">Giữ nguyên tỷ lệ gốc hoặc phóng đầy màn hình 43 inch</div></div>' +
+                '<div><div class="setting-label-main">Tỷ lệ khung hình Video mặc định</div><div class="setting-label-sub">Giữ nguyên tỷ lệ gốc hoặc phóng đầy màn hình TV</div></div>' +
                 '<span class="setting-value-pill">' + (s.videoFit === 'cover' ? 'Đầy màn hình' : 'Vừa màn hình') + '</span>' +
             '</button>' +
             '<button type="button" id="set-engine" class="setting-item-btn" data-focusable="true">' +
                 '<div><div class="setting-label-main">Bộ giải mã Video trên TV Samsung</div><div class="setting-label-sub">Auto (Tự chuyển Web HLS / AVPlay phần cứng TV)</div></div>' +
                 '<span class="setting-value-pill">' + (s.playerEngine === 'avplay' ? 'Samsung AVPlay' : (s.playerEngine === 'web' ? 'Web HLS' : 'Auto (Khuyên dùng)')) + '</span>' +
+            '</button>' +
+            '<button type="button" id="set-refresh-cache" class="setting-item-btn" data-focusable="true">' +
+                '<div><div class="setting-label-main">Làm mới Cache &amp; Kiểm tra dịch vụ Local Proxy</div><div class="setting-label-sub">Xóa bộ nhớ đệm danh mục phim &amp; kết nối lại cổng 127.0.0.1:8123</div></div>' +
+                '<span class="setting-value-pill' + (proxyUp ? ' is-on' : '') + '">' + (proxyUp ? 'Proxy: BẬT' : 'Kiểm tra') + '</span>' +
+            '</button>' +
+            '<button type="button" id="set-backup-json" class="setting-item-btn" data-focusable="true">' +
+                '<div><div class="setting-label-main">Sao lưu &amp; Phục hồi dữ liệu (JSON)</div><div class="setting-label-sub">Xuất hoặc nhập toàn bộ Tủ phim, Website &amp; Lịch sử</div></div>' +
+                '<span class="setting-value-pill">Sao lưu / Nhập</span>' +
             '</button>' +
             '<button type="button" id="set-reset-demo" class="setting-item-btn" data-focusable="true">' +
                 '<div><div class="setting-label-main">Khôi phục dữ liệu mẫu ban đầu</div><div class="setting-label-sub">Đặt lại các phim &amp; website mẫu để kiểm thử</div></div>' +
@@ -2270,6 +2621,20 @@
             var cur = modes.indexOf(s.playerEngine) !== -1 ? s.playerEngine : 'auto';
             var next = modes[(modes.indexOf(cur) + 1) % modes.length];
             window.TVStorage.updateSettings({ playerEngine: next });
+        });
+        document.getElementById('set-refresh-cache').addEventListener('click', function () {
+            if (window.TVResolver) {
+                if (window.TVResolver.clearCache) window.TVResolver.clearCache();
+                if (window.TVResolver.launchTizenBackgroundService) window.TVResolver.launchTizenBackgroundService();
+                window.TVResolver.ensureProxyReady(true).then(function (ok) {
+                    renderSettingsView();
+                    window.TVRemote.refreshFocus();
+                    showToast(ok ? 'Đã làm mới Cache • Local Proxy (8123) đang hoạt động!' : 'Đã làm mới Cache danh mục phim!');
+                });
+            }
+        });
+        document.getElementById('set-backup-json').addEventListener('click', function () {
+            openBackupRestoreModal();
         });
         document.getElementById('set-reset-demo').addEventListener('click', function () {
             openConfirmModal('Khôi phục dữ liệu mẫu', 'Đặt lại danh sách website và phim mẫu ban đầu? Dữ liệu tự thêm hiện tại sẽ bị thay thế.', 'Khôi phục', function () {
@@ -2307,7 +2672,12 @@
         for (var i = 0; i < navPills.length; i++) {
             navPills[i].addEventListener('click', function (e) {
                 var targetView = e.currentTarget.getAttribute('data-nav');
-                switchView(targetView, false);
+                if (targetView === currentView) {
+                    var activeViewEl = document.getElementById('view-' + targetView);
+                    if (activeViewEl) window.TVRemote.focusFirst(activeViewEl);
+                } else {
+                    switchView(targetView, false);
+                }
             });
         }
 
@@ -2448,27 +2818,33 @@
         document.getElementById('btn-browser-scroll-up').addEventListener('click', function () {
             var surface = document.getElementById('browser-portal-surface');
             if (surface && !surface.classList.contains('is-hidden')) {
-                surface.scrollBy({ top: -420, behavior: 'smooth' });
+                window.TVRemote.safeScrollBy(surface, 0, -420);
                 return;
             }
             var iframe = document.getElementById('browser-iframe');
-            try {
-                iframe.contentWindow.scrollBy({ top: -360, behavior: 'smooth' });
-            } catch (e) {
-                showToast('Trang ngoài miền bảo mật — hãy điều hướng trực tiếp trên trang');
+            if (iframe && iframe.contentWindow) {
+                try {
+                    iframe.contentWindow.postMessage({ type: 'tv-cursor-scroll', dy: -360 }, '*');
+                } catch (err) {}
+                try {
+                    window.TVRemote.safeScrollBy(iframe.contentWindow, 0, -360);
+                } catch (e) {}
             }
         });
         document.getElementById('btn-browser-scroll-down').addEventListener('click', function () {
             var surface = document.getElementById('browser-portal-surface');
             if (surface && !surface.classList.contains('is-hidden')) {
-                surface.scrollBy({ top: 420, behavior: 'smooth' });
+                window.TVRemote.safeScrollBy(surface, 0, 420);
                 return;
             }
             var iframe = document.getElementById('browser-iframe');
-            try {
-                iframe.contentWindow.scrollBy({ top: 360, behavior: 'smooth' });
-            } catch (e) {
-                showToast('Trang ngoài miền bảo mật — hãy điều hướng trực tiếp trên trang');
+            if (iframe && iframe.contentWindow) {
+                try {
+                    iframe.contentWindow.postMessage({ type: 'tv-cursor-scroll', dy: 360 }, '*');
+                } catch (err) {}
+                try {
+                    window.TVRemote.safeScrollBy(iframe.contentWindow, 0, 360);
+                } catch (e) {}
             }
         });
 
@@ -2525,6 +2901,9 @@
         window.TVIcons.hydrate(document);
         updateClock();
         setInterval(updateClock, 15000);
+        updateNetworkStatusBadge(false);
+        window.addEventListener('online', function () { updateNetworkStatusBadge(true); });
+        window.addEventListener('offline', function () { updateNetworkStatusBadge(true); });
 
         bindStaticButtons();
 
@@ -2610,6 +2989,11 @@
             });
 
             renderActiveView();
+            syncBrowserNavButtonsState();
+            var splashEl = document.getElementById('app-boot-splash');
+            if (splashEl) {
+                splashEl.classList.add('is-dismissed');
+            }
             setTimeout(function () {
                 var heroResume = document.getElementById('btn-hero-resume') || document.getElementById('btn-hero-open-browser');
                 if (heroResume) {
