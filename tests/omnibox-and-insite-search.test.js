@@ -497,6 +497,62 @@ async function runBrowserOmniboxVsInSiteDomTests() {
                 }
             });
         }
+        if (url === 'https://phimapi.com/phim/pho-son-hai') {
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                json: function () {
+                    return Promise.resolve({
+                        movie: {
+                            name: 'Phó Sơn Hải',
+                            origin_name: 'The Journey Of Legend',
+                            slug: 'pho-son-hai',
+                            year: 2025,
+                            lang: 'Vietsub + Thuyết Minh',
+                            episode_current: 'Hoàn Tất (40/40)'
+                        },
+                        episodes: [
+                            {
+                                server_name: 'Vietsub',
+                                server_data: [
+                                    { name: 'Tập 001', slug: 'tap-001', link_m3u8: 'https://s6.kkphimplayer6.com/20250911/vC3d2Fww/index.m3u8' }
+                                ]
+                            }
+                        ]
+                    });
+                }
+            });
+        }
+        if (url === 'https://phim.nguonc.com/api/film/pho-son-hai') {
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                json: function () {
+                    return Promise.resolve({
+                        movie: {
+                            name: 'Phó Sơn Hải',
+                            original_name: 'The Journey of Legend',
+                            slug: 'pho-son-hai',
+                            language: 'Vietsub + Thuyết Minh',
+                            episodes: [
+                                {
+                                    server_name: 'Vietsub #1',
+                                    items: [
+                                        { name: '1', slug: 'tap-1', embed: 'https://embed12.streamc.xyz/embed.php?hash=c52b04' }
+                                    ]
+                                },
+                                {
+                                    server_name: 'Thuyết minh #1',
+                                    items: [
+                                        { name: '1', slug: 'tap-1', embed: 'https://embed13.streamc.xyz/embed.php?hash=67f5f3' }
+                                    ]
+                                }
+                            ]
+                        }
+                    });
+                }
+            });
+        }
         if (url.indexOf('pho%20son%20hai') !== -1) {
             return Promise.resolve({
                 ok: true,
@@ -588,6 +644,19 @@ async function runBrowserOmniboxVsInSiteDomTests() {
     assert.ok(focusRule && !/box-shadow/.test(focusRule[0]), '[data-focusable="true"] transition must NOT animate box-shadow on TV GPUs');
     var scrollAreaRule = cssRaw.match(/\.tv-scroll-area\s*\{[^}]+\}/);
     assert.ok(scrollAreaRule && !/scroll-behavior:\s*smooth/.test(scrollAreaRule[0]), '.tv-scroll-area must use instant scroll-behavior: auto on TV');
+
+    // 5. Multi-source server merge (PhimAPI + Nguồn C): restores missing "Thuyết Minh" server for Phó Sơn Hải!
+    var mergedDetail = await global.TVResolver.fetchMovieDetail('pho-son-hai');
+    assert.ok(mergedDetail, 'fetchMovieDetail("pho-son-hai") must return merged movie detail');
+    assert.strictEqual(mergedDetail.servers.length, 3, 'Must merge PhimAPI Vietsub + Nguồn C Thuyết Minh + Nguồn C Backup Vietsub');
+    assert.strictEqual(mergedDetail.servers[0].serverName, 'Vietsub');
+    assert.strictEqual(mergedDetail.servers[1].serverName, 'Thuyết Minh (Nguồn C)', 'Missing Thuyết Minh audio track must appear right at Server #2');
+    assert.strictEqual(mergedDetail.servers[1].episodes[0].name, 'Tập 01');
+    assert.strictEqual(global.TVResolver.pickBestServerIndex(mergedDetail.servers, 'thuyet-minh'), 1);
+
+    var resolvedTmTarget = await global.TVResolver.resolvePlayableTarget(mergedDetail.servers[1].episodes[0].url);
+    assert.strictEqual(resolvedTmTarget.kind, 'embed', 'embed:// Nguồn C stream must resolve to TVPlayer embed engine');
+    assert.strictEqual(resolvedTmTarget.url, 'https://embed13.streamc.xyz/embed.php?hash=67f5f3');
 }
 
 (async function main() {

@@ -250,11 +250,12 @@
         }
         clearTimeout(osdTimer);
         if (!keepAlive && !isCurrentlyPaused() && !isDrawerOpen) {
+            var hideDelay = activeMode === 'embed' ? 2800 : 4500;
             osdTimer = setTimeout(function () {
                 if (!isCurrentlyPaused() && !isDrawerOpen && autoNextCardEl.classList.contains('is-hidden')) {
                     osdEl.classList.add('osd-hidden');
                 }
-            }, 4500);
+            }, hideDelay);
         }
     }
 
@@ -331,7 +332,7 @@
 
         var engineBtnLabel = document.getElementById('player-engine-label');
         if (engineBtnLabel) {
-            engineBtnLabel.textContent = ENGINE_LABELS[pref];
+            engineBtnLabel.textContent = activeMode === 'embed' ? 'Mở kèm Chuột ảo TV' : ENGINE_LABELS[pref];
         }
 
         document.getElementById('player-autonext-label').textContent =
@@ -876,6 +877,16 @@
     }
 
     function cyclePlayerEngine() {
+        if (activeMode === 'embed') {
+            var ep = getCurrentEpisodeObj();
+            var targetWebUrl = (session.resolvedTarget && (session.resolvedTarget.rawEmbedUrl || session.resolvedTarget.url)) ||
+                (ep && String(ep.url || '').replace(/^embed:\/\//i, '')) || '';
+            if (targetWebUrl && typeof callbacks.onOpenInBrowser === 'function') {
+                TVPlayer.close();
+                callbacks.onOpenInBrowser(targetWebUrl);
+                return;
+            }
+        }
         var cur = getEnginePref();
         var next = ENGINE_MODES[(ENGINE_MODES.indexOf(cur) + 1) % ENGINE_MODES.length];
         if (next === 'avplay' && !canUseAvPlay()) {
@@ -1135,6 +1146,17 @@
                 showStreamError('Không thể giải mã luồng video này' + errCode + '. Trên TV Samsung, hãy bấm "Đổi sang Giải mã AVPlay TV" bên dưới.');
             });
 
+            // Clicking empty OSD backdrop hides OSD in embed mode (so clicks reach iframe player) or toggles play/pause in native video mode
+            osdEl.addEventListener('click', function (e) {
+                if (e.target === osdEl) {
+                    if (activeMode === 'embed') {
+                        hideOsd();
+                    } else {
+                        togglePlayPause();
+                    }
+                }
+            });
+
             // Bind OSD buttons
             document.getElementById('btn-player-back').addEventListener('click', function () {
                 TVPlayer.close();
@@ -1256,7 +1278,8 @@
             }
             document.getElementById('btn-video-err-browser').addEventListener('click', function () {
                 var ep = getCurrentEpisodeObj();
-                var url = ep ? ep.url : '';
+                var url = (session.resolvedTarget && (session.resolvedTarget.rawEmbedUrl || session.resolvedTarget.url)) ||
+                    (ep ? String(ep.url || '').replace(/^embed:\/\//i, '') : '');
                 TVPlayer.close();
                 if (url && typeof callbacks.onOpenInBrowser === 'function') {
                     callbacks.onOpenInBrowser(url);

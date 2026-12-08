@@ -2,6 +2,7 @@
     'use strict';
 
     var API_BASE = 'https://phimapi.com';
+    var NGUONC_API_BASE = 'https://phim.nguonc.com/api';
     var HHKUNGFU_BASE = 'https://hhkungfu.ee';
     var LOCAL_PROXY_BASE = 'http://127.0.0.1:8123';
 
@@ -542,14 +543,37 @@
      */
     function resolvePlayableTarget(rawUrl) {
         if (!rawUrl) return Promise.resolve(null);
-        if (rawUrl.indexOf('hhkungfu://play?') !== 0) {
+        var cleanRaw = String(rawUrl).trim();
+
+        if (cleanRaw.indexOf('embed://') === 0) {
+            var directEmbed = cleanRaw.slice('embed://'.length).trim();
             return Promise.resolve({
-                kind: 'video',
-                url: rawUrl
+                kind: 'embed',
+                url: directEmbed,
+                rawEmbedUrl: directEmbed
             });
         }
 
-        var queryStr = rawUrl.slice('hhkungfu://play?'.length);
+        if (
+            /^https?:\/\//i.test(cleanRaw) &&
+            !/\.(m3u8|mp4|webm|ogg|mkv|mov)(\?|#|$)/i.test(cleanRaw) &&
+            /(\/embed\.php\b|\/embed\/|\/videoembed\/|player\.phimapi\.com\/player\/|streamc\.xyz\/)/i.test(cleanRaw)
+        ) {
+            return Promise.resolve({
+                kind: 'embed',
+                url: cleanRaw,
+                rawEmbedUrl: cleanRaw
+            });
+        }
+
+        if (cleanRaw.indexOf('hhkungfu://play?') !== 0) {
+            return Promise.resolve({
+                kind: 'video',
+                url: cleanRaw
+            });
+        }
+
+        var queryStr = cleanRaw.slice('hhkungfu://play?'.length);
         var params = parseQueryString(queryStr);
         var postId = params.post_id || '';
         var ep = params.ep || '';
@@ -1187,11 +1211,34 @@
 
         return Promise.all([
             searchPhimApi(q, limit || 12),
-            fetchHHKungfuFeed(1, q)
+            fetchHHKungfuFeed(1, q),
+            searchNguonCCatalog(q)
         ]).then(function (results) {
             var listA = results[0] || [];
             var listB = (results[1] || []).slice(0, 8);
+            var listC = results[2] || [];
             var combined = listA.concat(listB);
+            var seenSlugs = {};
+            var seenNames = {};
+            for (var a = 0; a < combined.length; a++) {
+                var baseSlug = String(combined[a].slug || '').replace(/^(hhkungfu|nguonc):/i, '');
+                if (baseSlug) seenSlugs[baseSlug] = combined[a];
+                var baseName = normalizeViFold(combined[a].name);
+                if (baseName) seenNames[baseName] = combined[a];
+            }
+            for (var c = 0; c < listC.length; c++) {
+                var ncItem = listC[c];
+                var ncRawSlug = ncItem.rawSlug || String(ncItem.slug || '').replace(/^nguonc:/i, '');
+                var ncFoldName = normalizeViFold(ncItem.name);
+                var existingMatch = (ncRawSlug && seenSlugs[ncRawSlug]) || (ncFoldName && seenNames[ncFoldName]);
+                if (existingMatch) {
+                    if (ncItem.lang && existingMatch.lang && existingMatch.lang.indexOf('Thuyết') === -1 && /thuyết\s*minh/i.test(ncItem.lang)) {
+                        existingMatch.lang = existingMatch.lang + ' + Thuyết Minh';
+                    }
+                } else {
+                    combined.push(ncItem);
+                }
+            }
             return combined
                 .map(function (item, idx) {
                     return {
@@ -1243,16 +1290,200 @@
         return /(\/embed\/|\/videoembed\/|player\.vimeo\.com|youtube\.com\/embed|dailymotion\.com\/embed)/i.test(url);
     }
 
+    function fetchOptionalJson(url, timeoutMs) {
+        return fetchWithTimeout(url, {}, timeoutMs || 5500)
+            .then(function (r) {
+                if (!r || !r.ok || typeof r.json !== 'function') return null;
+                return r.json();
+            })
+            .catch(function () {
+                return null;
+            });
+    }
+
+    function detectServerAudioKind(serverName) {
+        var lower = normalizeViFold(serverName || '');
+        if (lower.indexOf('thuyet minh') !== -1) return 'thuyet-minh';
+        if (lower.indexOf('long tieng') !== -1) return 'long-tieng';
+        if (lower.indexOf('vietsub') !== -1 || lower.indexOf('viet sub') !== -1) return 'vietsub';
+        return 'other';
+    }
+
+    function formatNguonCServerLabel(rawName, primaryAudioKinds) {
+        var kind = detectServerAudioKind(rawName);
+        var clean = String(rawName || 'Server').replace(/\s*#\d+\s*$/i, '').trim();
+        if (kind === 'thuyet-minh') clean = 'Thuyết Minh';
+        else if (kind === 'long-tieng') clean = 'Lồng Tiếng';
+        else if (kind === 'vietsub') clean = 'Vietsub';
+
+        if (primaryAudioKinds && primaryAudioKinds[kind]) {
+            return clean + ' (Dự phòng Nguồn C)';
+        }
+        return clean + ' (Nguồn C)';
+    }
+
+    function formatNguonCEpisodeName(rawName, index) {
+        var s = String(rawName == null ? '' : rawName).trim();
+        if (!s) return 'Tập ' + (index + 1);
+        if (/^\d+$/.test(s)) {
+            return 'Tập ' + (s.length === 1 ? ('0' + s) : s);
+        }
+        return s;
+    }
+
+    function parseNguonCMovieDetail(ncJson, fallbackSlug) {
+        if (!ncJson || !ncJson.movie) return null;
+        var m = ncJson.movie;
+        var rawServers = Array.isArray(m.episodes) ? m.episodes : [];
+        var parsedServers = [];
+
+        for (var i = 0; i < rawServers.length; i++) {
+            var srv = rawServers[i];
+            var items = Array.isArray(srv && srv.items) ? srv.items : [];
+            var eps = [];
+            for (var j = 0; j < items.length; j++) {
+                var it = items[j];
+                if (!it) continue;
+                var playUrl = '';
+                if (it.m3u8 && /^https?:\/\//i.test(it.m3u8)) {
+                    playUrl = it.m3u8;
+                } else if (it.embed && /^https?:\/\//i.test(it.embed)) {
+                    playUrl = 'embed://' + it.embed;
+                }
+                if (playUrl) {
+                    eps.push({
+                        name: formatNguonCEpisodeName(it.name, j),
+                        slug: it.slug || ('tap-' + (j + 1)),
+                        url: playUrl
+                    });
+                }
+            }
+            if (eps.length > 0) {
+                parsedServers.push({
+                    rawServerName: srv.server_name || ('Nguồn C ' + (i + 1)),
+                    serverName: formatNguonCServerLabel(srv.server_name, null),
+                    audioKind: detectServerAudioKind(srv.server_name),
+                    episodes: eps
+                });
+            }
+        }
+
+        if (parsedServers.length === 0) return null;
+
+        return {
+            name: m.name || '',
+            originName: m.original_name || '',
+            slug: m.slug || fallbackSlug || '',
+            year: m.year ? String(m.year) : '',
+            quality: m.quality || 'HD',
+            lang: m.language || '',
+            episodeCurrent: m.current_episode || '',
+            description: stripHtml(m.description || ''),
+            poster: m.thumb_url || m.poster_url || '',
+            source: 'nguonc',
+            servers: parsedServers
+        };
+    }
+
+    function fetchNguonCBySlugOrTitle(cleanSlug, movieTitle, originTitle) {
+        return fetchOptionalJson(NGUONC_API_BASE + '/film/' + encodeURIComponent(cleanSlug), 5500)
+            .then(function (directJson) {
+                var parsedDirect = parseNguonCMovieDetail(directJson, cleanSlug);
+                if (parsedDirect) return parsedDirect;
+                if (!movieTitle) return null;
+
+                return fetchOptionalJson(NGUONC_API_BASE + '/films/search?keyword=' + encodeURIComponent(movieTitle), 5500)
+                    .then(function (searchJson) {
+                        var list = (searchJson && Array.isArray(searchJson.items)) ? searchJson.items : [];
+                        if (list.length === 0) return null;
+                        var targetFold = normalizeViFold(movieTitle);
+                        var originFold = normalizeViFold(originTitle || '');
+                        var matchedSlug = '';
+
+                        for (var i = 0; i < list.length; i++) {
+                            var candFold = normalizeViFold(list[i] && list[i].name);
+                            var candOrigFold = normalizeViFold(list[i] && list[i].original_name);
+                            if (
+                                (targetFold && candFold === targetFold) ||
+                                (originFold && candOrigFold && candOrigFold === originFold)
+                            ) {
+                                matchedSlug = list[i].slug || '';
+                                break;
+                            }
+                        }
+                        if (!matchedSlug || matchedSlug === cleanSlug) return null;
+                        return fetchOptionalJson(NGUONC_API_BASE + '/film/' + encodeURIComponent(matchedSlug), 5500)
+                            .then(function (byTitleJson) {
+                                return parseNguonCMovieDetail(byTitleJson, matchedSlug);
+                            });
+                    });
+            });
+    }
+
+    function mergeMultiSourceServers(primaryServers, nguoncDetail) {
+        var base = (primaryServers || []).slice();
+        if (!nguoncDetail || !Array.isArray(nguoncDetail.servers) || nguoncDetail.servers.length === 0) {
+            return base;
+        }
+        var primaryKinds = {};
+        for (var i = 0; i < base.length; i++) {
+            primaryKinds[detectServerAudioKind(base[i].serverName)] = true;
+        }
+
+        var missingAudioServers = [];
+        var backupServers = [];
+        for (var k = 0; k < nguoncDetail.servers.length; k++) {
+            var ns = nguoncDetail.servers[k];
+            var kind = ns.audioKind || detectServerAudioKind(ns.rawServerName || ns.serverName);
+            var formatted = {
+                serverName: formatNguonCServerLabel(ns.rawServerName || ns.serverName, primaryKinds),
+                episodes: ns.episodes
+            };
+            if (!primaryKinds[kind]) {
+                missingAudioServers.push(formatted);
+            } else {
+                backupServers.push(formatted);
+            }
+        }
+        return base.concat(missingAudioServers).concat(backupServers);
+    }
+
+    function searchNguonCCatalog(keyword) {
+        return fetchOptionalJson(NGUONC_API_BASE + '/films/search?keyword=' + encodeURIComponent(keyword), 5500)
+            .then(function (json) {
+                var items = (json && Array.isArray(json.items)) ? json.items : [];
+                return items.slice(0, 10).map(function (it) {
+                    return {
+                        name: it.name || '',
+                        originName: it.original_name || '',
+                        slug: 'nguonc:' + (it.slug || ''),
+                        rawSlug: it.slug || '',
+                        year: it.year ? String(it.year) : '',
+                        episodeCurrent: it.current_episode || 'Mới cập nhật',
+                        lang: it.language || 'Vietsub + TM',
+                        quality: it.quality || 'HD',
+                        poster: it.thumb_url || it.poster_url || '',
+                        verticalPoster: it.poster_url || it.thumb_url || '',
+                        source: 'nguonc'
+                    };
+                });
+            });
+    }
+
     function fetchMovieDetail(slug) {
         if (!slug) return Promise.resolve(null);
-        if (String(slug).indexOf('hhkungfu:') === 0) {
-            return fetchHHKungfuDetail(slug);
+        var rawSlug = String(slug);
+        if (rawSlug.indexOf('hhkungfu:') === 0) {
+            return fetchHHKungfuDetail(rawSlug);
         }
-        var cacheKey = 'phim_detail:' + slug;
+
+        var isExplicitNguonC = rawSlug.indexOf('nguonc:') === 0;
+        var cleanSlug = isExplicitNguonC ? rawSlug.slice('nguonc:'.length) : rawSlug;
+        var cacheKey = 'phim_detail:' + rawSlug;
         var cached = getCachedValue(cacheKey);
         if (cached) return Promise.resolve(cached);
 
-        return fetchJsonWithRetry(API_BASE + '/phim/' + encodeURIComponent(slug), 10000, 1)
+        var phimApiPromise = fetchJsonWithRetry(API_BASE + '/phim/' + encodeURIComponent(cleanSlug), 10000, 1)
             .then(function (json) {
                 if (!json || !json.movie) return null;
                 var m = json.movie;
@@ -1264,11 +1495,18 @@
                     var data = Array.isArray(srv.server_data) ? srv.server_data : [];
                     var eps = [];
                     for (var j = 0; j < data.length; j++) {
-                        if (data[j] && data[j].link_m3u8) {
+                        if (!data[j]) continue;
+                        var epPlayUrl = '';
+                        if (data[j].link_m3u8) {
+                            epPlayUrl = data[j].link_m3u8;
+                        } else if (data[j].link_embed && /^https?:\/\//i.test(data[j].link_embed)) {
+                            epPlayUrl = 'embed://' + data[j].link_embed;
+                        }
+                        if (epPlayUrl) {
                             eps.push({
                                 name: data[j].name || ('Tập ' + (j + 1)),
                                 slug: data[j].slug || '',
-                                url: data[j].link_m3u8
+                                url: epPlayUrl
                             });
                         }
                     }
@@ -1280,10 +1518,10 @@
                     }
                 }
 
-                var detailObj = {
+                return {
                     name: m.name || '',
                     originName: m.origin_name || '',
-                    slug: m.slug || slug,
+                    slug: m.slug || cleanSlug,
                     year: m.year ? String(m.year) : '',
                     quality: m.quality || 'FHD',
                     lang: m.lang || '',
@@ -1293,14 +1531,47 @@
                     source: 'phimapi',
                     servers: cleanServers
                 };
-                if (cleanServers.length > 0) {
-                    setCachedValue(cacheKey, detailObj);
-                }
-                return detailObj;
             })
             .catch(function () {
                 return null;
             });
+
+        var nguonCDirectPromise = fetchOptionalJson(NGUONC_API_BASE + '/film/' + encodeURIComponent(cleanSlug), 5500)
+            .then(function (ncJson) {
+                return parseNguonCMovieDetail(ncJson, cleanSlug);
+            });
+
+        return Promise.all([phimApiPromise, nguonCDirectPromise]).then(function (pair) {
+            var primary = pair[0];
+            var ncDetail = pair[1];
+
+            if (!primary && ncDetail) {
+                recordNetworkSuccess();
+                setCachedValue(cacheKey, ncDetail);
+                return ncDetail;
+            }
+            if (!primary) return null;
+
+            // If direct slug on NguonC missed (e.g. different year suffix) and primary is missing Thuyết Minh / Lồng Tiếng, search NguonC by title!
+            var hasDubTrack = primary.servers.some(function (s) {
+                var k = detectServerAudioKind(s.serverName);
+                return k === 'thuyet-minh' || k === 'long-tieng';
+            });
+            var ncFollowup = (!ncDetail && !hasDubTrack && primary.name)
+                ? fetchNguonCBySlugOrTitle(cleanSlug, primary.name, primary.originName)
+                : Promise.resolve(ncDetail);
+
+            return ncFollowup.then(function (resolvedNc) {
+                primary.servers = mergeMultiSourceServers(primary.servers, resolvedNc);
+                if (resolvedNc && resolvedNc.lang && !primary.lang) {
+                    primary.lang = resolvedNc.lang;
+                }
+                if (primary.servers.length > 0) {
+                    setCachedValue(cacheKey, primary);
+                }
+                return primary;
+            });
+        });
     }
 
     function pickBestServerIndex(servers, preferAudio) {
