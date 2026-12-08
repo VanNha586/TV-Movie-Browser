@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="utf-8" />
+    <meta name="referrer" content="no-referrer" />
+    <meta http-equiv="Content-Security-Policy" content="default-src * 'self' data: blob: filesystem: mediastream: 'unsafe-inline' 'unsafe-eval'; style-src * 'self' 'unsafe-inline'; script-src * 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; media-src * 'self' data: blob: mediastream:; img-src * 'self' data: blob:; connect-src * 'self' data: blob:; worker-src * 'self' blob:;" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="description" content="TV Movie Browser - Ứng dụng duyệt web & xem phim cá nhân trên Samsung Tizen Smart TV" />
+    <title>TV Movie Browser</title>
+    <link rel="stylesheet" type="text/css" href="css/style.css" />
+</head>
+<body>
+    <div id="app-shell">
+        <!-- TOP NAVIGATION BAR -->
+        <header id="top-nav" role="banner">
+            <div class="brand-lockup">
+                <div class="brand-logo" aria-hidden="true">
+                    <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="3" y="6" width="26" height="18" rx="3.5"></rect>
+                        <path d="M10 28h12"></path>
+                        <path d="M16 24v4"></path>
+                        <polygon points="13,11 21,15 13,19" fill="currentColor" stroke="none"></polygon>
+                    </svg>
+                </div>
+                <div class="brand-text">
+                    <span class="brand-title">TV MOVIE BROWSER</span>
+                    <span class="brand-sub">Samsung Tizen Edition</span>
+                </div>
+            </div>
+
+            <nav class="main-nav" aria-label="Điều hướng chính" data-focus-row="topnav">
+                <button type="button" class="nav-pill is-active" data-focusable="true" data-zone="nav" data-nav="home">
+                    <span class="nav-icon" data-icon="home" aria-hidden="true"></span>
+                    <span>Trang chủ</span>
+                </button>
+                <button type="button" class="nav-pill" data-focusable="true" data-zone="nav" data-nav="browser">
+                    <span class="nav-icon" data-icon="compass" aria-hidden="true"></span>
+                    <span>Trình duyệt</span>
+                </button>
+                <button type="button" class="nav-pill" data-focusable="true" data-zone="nav" data-nav="movies">
+                    <span class="nav-icon" data-icon="film" aria-hidden="true"></span>
+                    <span>Phim &amp; Tập</span>
+                </button>
+                <button type="button" class="nav-pill" data-focusable="true" data-zone="nav" data-nav="websites">
+                    <span class="nav-icon" data-icon="globe" aria-hidden="true"></span>
+                    <span>Website</span>
+                </button>
+                <button type="button" class="nav-pill" data-focusable="true" data-zone="nav" data-nav="history">
+                    <span class="nav-icon" data-icon="clock" aria-hidden="true"></span>
+                    <span>Lịch sử</span>
+                </button>
+                <button type="button" class="nav-pill" data-focusable="true" data-zone="nav" data-nav="settings">
+                    <span class="nav-icon" data-icon="settings" aria-hidden="true"></span>
+                    <span>Cài đặt</span>
+                </button>
+            </nav>
+
+            <div class="header-meta">
+                <div class="remote-badge" title="Điều khiển bằng Remote Samsung">
+                    <span class="dot-live"></span>
+                    <span>OK: Chọn • Back: Quay lại</span>
+                </div>
+                <div id="tv-clock" class="tv-clock" aria-live="off">--:--</div>
+            </div>
+        </header>
+
+        <!-- MAIN VIEWS CONTAINER -->
+        <main id="views-root" role="main">
+            <!-- 1. HOME VIEW -->
+            <section id="view-home" class="tv-view is-active tv-scroll-area" aria-label="Trang chủ">
+                <div id="home-hero" class="hero-card"></div>
+
+                <div id="home-recent-section" class="rail-section">
+                    <div class="rail-header" data-focus-row="recent-head">
+                        <div>
+                            <h2 class="rail-title">Đã xem gần đây</h2>
+                            <p id="home-recent-subtitle" class="rail-subtitle">Tiếp tục xem ngay từ vị trí đã dừng lần trước</p>
+                        </div>
+                        <div style="display:flex;gap:10px;align-items:center;">
+                            <button type="button" id="btn-home-toggle-remove-mode" class="btn-ghost btn-sm" data-focusable="true">
+                                <span class="btn-icon" data-icon="edit" aria-hidden="true"></span>
+                                <span id="home-remove-mode-label">Xóa từng mục</span>
+                            </button>
+                            <button type="button" id="btn-home-clear-history" class="btn-ghost btn-sm" data-focusable="true">
+                                <span class="btn-icon" data-icon="trash" aria-hidden="true"></span>
+                                <span>Xóa tất cả</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div id="home-recent-rail" class="tv-rail-track" data-focus-row="home-recent"></div>
+                </div>
+
+                <div class="rail-section">
+                    <div class="rail-header" data-focus-row="movies-head">
+                        <div>
+                            <h2 class="rail-title">Tủ phim &amp; Danh sách tập của tôi</h2>
+                            <p class="rail-subtitle">Phim yêu thích và các bộ phim tự quản lý tập phát</p>
+                        </div>
+                        <button type="button" id="btn-home-add-movie" class="btn-ghost btn-sm" data-focusable="true">
+                            <span class="btn-icon" data-icon="compass" aria-hidden="true"></span>
+                            <span>Tìm phim Online (HLS)</span>
+                        </button>
+                    </div>
+                    <div id="home-movies-rail" class="tv-rail-track" data-focus-row="home-movies"></div>
+                </div>
+
+                <div class="rail-section">
+                    <div class="rail-header" data-focus-row="web-head">
+                        <div>
+                            <h2 class="rail-title">Website của tôi</h2>
+                            <p class="rail-subtitle">Mở nhanh trang xem phim yêu thích ngay trong ứng dụng</p>
+                        </div>
+                        <button type="button" id="btn-home-add-website" class="btn-ghost btn-sm" data-focusable="true">
+                            <span class="btn-icon" data-icon="plus" aria-hidden="true"></span>
+                            <span>Thêm website</span>
+                        </button>
+                    </div>
+                    <div id="home-websites-rail" class="tv-rail-track" data-focus-row="home-websites"></div>
+                </div>
+            </section>
+
+            <!-- 2. BROWSER MODE VIEW -->
+            <section id="view-browser" class="tv-view browser-layout" aria-label="Chế độ trình duyệt">
+                <div class="browser-toolbar" data-focus-row="browser-bar">
+                    <button type="button" id="btn-browser-back" class="icon-btn" data-focusable="true" aria-label="Quay lại trang trước" title="Quay lại">
+                        <span data-icon="arrowLeft"></span>
+                    </button>
+                    <button type="button" id="btn-browser-forward" class="icon-btn" data-focusable="true" aria-label="Tiến tới trang sau" title="Tiến tới">
+                        <span data-icon="arrowRight"></span>
+                    </button>
+                    <button type="button" id="btn-browser-reload" class="icon-btn" data-focusable="true" aria-label="Tải lại trang" title="Tải lại">
+                        <span data-icon="refresh"></span>
+                    </button>
+
+                    <form id="browser-search-form" class="url-input-wrap" action="javascript:void(0);">
+                        <span class="url-prefix-icon" data-icon="globe" aria-hidden="true"></span>
+                        <input type="search" enterkeyhint="search" id="browser-url-input" class="tv-input url-input" data-focusable="true"
+                            placeholder="Gõ tên phim (ấn Xong tự tìm ngay) hoặc dán link web / .m3u8..." />
+                        <button type="button" id="btn-browser-clear-input" class="url-clear-btn" data-focusable="true" title="Xóa nhanh ô tìm kiếm" aria-label="Xóa chữ">
+                            <span data-icon="close"></span>
+                        </button>
+                    </form>
+
+                    <button type="button" id="btn-browser-go" class="btn-primary btn-compact" data-focusable="true">
+                        <span class="btn-icon" data-icon="arrowRight" aria-hidden="true"></span>
+                        <span>Mở / Tìm</span>
+                    </button>
+                    <button type="button" id="btn-browser-external" class="btn-accent-outline btn-compact" data-focusable="true" title="Mở trực tiếp không dùng khung nhúng iframe để tránh lỗi Từ chối kết nối">
+                        <span class="btn-icon" data-icon="tv" aria-hidden="true"></span>
+                        <span>Mở Ngoài Iframe</span>
+                    </button>
+                    <button type="button" id="btn-browser-video-mode" class="btn-ghost btn-compact" data-focusable="true">
+                        <span class="btn-icon" data-icon="play" aria-hidden="true"></span>
+                        <span id="browser-video-btn-label">Video Mode</span>
+                    </button>
+                    <button type="button" id="btn-browser-save-site" class="btn-ghost btn-compact" data-focusable="true">
+                        <span class="btn-icon" data-icon="bookmark" aria-hidden="true"></span>
+                        <span>Lưu Web</span>
+                    </button>
+                </div>
+
+                <div class="browser-subbar" data-focus-row="browser-shortcuts">
+                    <div id="browser-quick-sites" class="quick-chips"></div>
+                    <div class="browser-scroll-controls">
+                        <button type="button" id="btn-browser-scroll-up" class="chip-btn" data-focusable="true">
+                            <span data-icon="chevronUp" aria-hidden="true"></span>
+                            <span>Cuộn lên</span>
+                        </button>
+                        <button type="button" id="btn-browser-scroll-down" class="chip-btn" data-focusable="true">
+                            <span data-icon="chevronDown" aria-hidden="true"></span>
+                            <span>Cuộn xuống</span>
+                        </button>
+                        <button type="button" id="btn-browser-search-hls" class="chip-btn chip-highlight" data-focusable="true">
+                            <span data-icon="film" aria-hidden="true"></span>
+                            <span>Tìm Phim HLS (Không chặn)</span>
+                        </button>
+                        <button type="button" id="btn-browser-add-ep" class="chip-btn" data-focusable="true">
+                            <span data-icon="plus" aria-hidden="true"></span>
+                            <span>Lưu link vào Tập phim</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Smart Anti-Block & Instant HLS Stream Match Banner -->
+                <div id="browser-smart-banner" class="smart-resolve-banner is-hidden" data-focus-row="browser-smart"></div>
+
+                <div class="browser-stage">
+                    <div id="browser-portal-surface" class="browser-portal-surface tv-scroll-area"></div>
+                    <iframe id="browser-iframe" class="is-hidden" title="Khung trình duyệt phim" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>
+                    <div id="browser-fallback-tip" class="browser-status-strip">
+                        <div class="status-strip-text">
+                            <span class="status-icon" data-icon="info" aria-hidden="true"></span>
+                            <span id="browser-status-msg">Kho Phim HLS Trực Tuyến: Chọn phim bất kỳ để phát toàn màn hình, lưu tiến độ và tự chuyển tập — không lo bị chặn kết nối Iframe.</span>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 3. MOVIES & EPISODE LIST MANAGER VIEW -->
+            <section id="view-movies" class="tv-view tv-scroll-area" aria-label="Quản lý Phim và Tập phim">
+                <div class="page-top-bar" data-focus-row="movies-toolbar">
+                    <div>
+                        <h1 class="page-heading">Quản lý Phim &amp; Danh sách Tập</h1>
+                        <p class="page-desc">Tạo danh sách tập phim thủ công (Tập 1, Tập 2...), tự động lưu vị trí xem và chuyển tập</p>
+                    </div>
+                    <div class="toolbar-actions">
+                        <button type="button" id="btn-movies-filter-all" class="btn-chip is-selected" data-focusable="true">Tất cả phim</button>
+                        <button type="button" id="btn-movies-filter-fav" class="btn-chip" data-focusable="true">Phim yêu thích</button>
+                        <button type="button" id="btn-movies-online-search" class="btn-accent-outline" data-focusable="true">
+                            <span class="btn-icon" data-icon="compass" aria-hidden="true"></span>
+                            <span>Tìm &amp; Nhập Phim Online (HLS)</span>
+                        </button>
+                        <button type="button" id="btn-movies-create" class="btn-primary" data-focusable="true">
+                            <span class="btn-icon" data-icon="plus" aria-hidden="true"></span>
+                            <span>Thêm thủ công</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="movies-master-detail">
+                    <div id="movies-list-panel" class="movies-master-list"></div>
+                    <div id="movie-detail-panel" class="movie-detail-card"></div>
+                </div>
+            </section>
+
+            <!-- 4. MY WEBSITES MANAGER VIEW -->
+            <section id="view-websites" class="tv-view tv-scroll-area" aria-label="Quản lý Website của tôi">
+                <div class="page-top-bar" data-focus-row="websites-toolbar">
+                    <div>
+                        <h1 class="page-heading">Website xem phim của tôi</h1>
+                        <p class="page-desc">Lưu địa chỉ HTTP/HTTPS, đặt tên, chọn biểu tượng và mở nhanh ngay trên TV</p>
+                    </div>
+                    <div class="toolbar-actions">
+                        <button type="button" id="btn-websites-create" class="btn-primary" data-focusable="true">
+                            <span class="btn-icon" data-icon="plus" aria-hidden="true"></span>
+                            <span>Thêm website mới</span>
+                        </button>
+                    </div>
+                </div>
+                <div id="websites-grid" class="websites-grid"></div>
+            </section>
+
+            <!-- 5. WATCH HISTORY VIEW -->
+            <section id="view-history" class="tv-view tv-scroll-area" aria-label="Lịch sử xem phim">
+                <div class="page-top-bar" data-focus-row="history-toolbar">
+                    <div>
+                        <h1 class="page-heading">Lịch sử đã xem</h1>
+                        <p class="page-desc">Mở lại đúng tập phim và giây đã dừng, hoặc dọn dẹp lịch sử xem trên TV</p>
+                    </div>
+                    <div class="toolbar-actions">
+                        <button type="button" id="btn-history-clear-all" class="btn-danger-outline" data-focusable="true">
+                            <span class="btn-icon" data-icon="trash" aria-hidden="true"></span>
+                            <span>Xóa toàn bộ lịch sử</span>
+                        </button>
+                    </div>
+                </div>
+                <div id="history-list" class="history-stack"></div>
+            </section>
+
+            <!-- 6. SETTINGS VIEW -->
+            <section id="view-settings" class="tv-view tv-scroll-area" aria-label="Cài đặt ứng dụng">
+                <div class="page-top-bar">
+                    <div>
+                        <h1 class="page-heading">Cài đặt &amp; Điều khiển TV</h1>
+                        <p class="page-desc">Tùy chỉnh trình phát video, tự động chuyển tập, dữ liệu lưu trữ trên Samsung U8500H</p>
+                    </div>
+                </div>
+
+                <div class="settings-grid">
+                    <div id="settings-controls-panel" class="settings-card"></div>
+
+                    <div class="settings-card remote-guide-card">
+                        <h2 class="card-section-title">Hướng dẫn phím Remote Samsung</h2>
+                        <div class="remote-map-list">
+                            <div class="remote-row">
+                                <span class="key-cap">▲ ▼ ◄ ►</span>
+                                <span>Di chuyển khung sáng chọn mục / Tua nhanh trong trình phát</span>
+                            </div>
+                            <div class="remote-row">
+                                <span class="key-cap">OK / Enter</span>
+                                <span>Xác nhận chọn / Hiện thanh điều khiển / Phát &amp; Tạm dừng</span>
+                            </div>
+                            <div class="remote-row">
+                                <span class="key-cap">Return / Back</span>
+                                <span>Đóng hộp thoại / Thoát chế độ toàn màn hình / Quay lại</span>
+                            </div>
+                            <div class="remote-row">
+                                <span class="key-cap">Play / Pause</span>
+                                <span>Phát hoặc tạm dừng video ngay lập tức</span>
+                            </div>
+                            <div class="remote-row">
+                                <span class="key-cap">Next / CH▲</span>
+                                <span>Chuyển sang tập phim tiếp theo</span>
+                            </div>
+                            <div class="remote-row">
+                                <span class="key-cap">Prev / CH▼</span>
+                                <span>Quay về tập phim trước đó</span>
+                            </div>
+                        </div>
+
+                        <div class="storage-status-box">
+                            <div class="storage-badge-title">Trạng thái bộ nhớ trên TV</div>
+                            <p id="settings-storage-summary" class="storage-summary-text">IndexedDB + LocalStorage đang hoạt động</p>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <!-- FULLSCREEN VIDEO PLAYER OVERLAY (VIDEO MODE) -->
+    <div id="video-overlay" class="video-overlay is-hidden" role="dialog" aria-modal="true" aria-label="Trình phát video toàn màn hình">
+        <video id="tv-video" playsinline preload="metadata"></video>
+
+        <div id="video-spinner" class="video-spinner is-hidden">
+            <div class="spinner-ring"></div>
+            <div id="video-spinner-text" class="spinner-label">Đang tải luồng video...</div>
+        </div>
+
+        <div id="video-error-box" class="video-error-box is-hidden">
+            <div class="error-title">Không thể phát nguồn video này</div>
+            <p id="video-error-detail" class="error-desc">Liên kết có thể bị chặn DRM, hết hạn token hoặc không phải định dạng video trực tiếp (.mp4 / .m3u8).</p>
+            <div class="error-actions" data-focus-row="video-err-actions">
+                <button type="button" id="btn-video-err-retry" class="btn-primary" data-focusable="true">Thử tải lại</button>
+                <button type="button" id="btn-video-err-avplay" class="btn-accent-outline" data-focusable="true">Đổi sang Giải mã AVPlay TV</button>
+                <button type="button" id="btn-video-err-browser" class="btn-ghost" data-focusable="true">Mở ngoài Trình duyệt</button>
+                <button type="button" id="btn-video-err-close" class="btn-ghost" data-focusable="true">Quay lại</button>
+            </div>
+        </div>
+
+        <!-- Center feedback badge (Play/Pause/Seek/Volume) -->
+        <div id="video-hud-feedback" class="video-hud-feedback is-hidden" aria-live="polite"></div>
+
+        <!-- Auto-Next Episode Countdown -->
+        <div id="video-autonext-card" class="autonext-card is-hidden">
+            <div class="autonext-eyebrow">AUTO NEXT ĐANG BẬT</div>
+            <div id="autonext-title" class="autonext-title">Chuẩn bị phát Tập tiếp theo sau 5s...</div>
+            <div class="autonext-actions" data-focus-row="autonext-row">
+                <button type="button" id="btn-autonext-now" class="btn-primary" data-focusable="true">Phát ngay</button>
+                <button type="button" id="btn-autonext-cancel" class="btn-ghost" data-focusable="true">Ở lại tập này</button>
+            </div>
+        </div>
+
+        <!-- Video OSD Controls -->
+        <div id="video-osd" class="video-osd">
+            <div class="osd-top-bar" data-focus-row="osd-top">
+                <button type="button" id="btn-player-back" class="osd-pill-btn" data-focusable="true">
+                    <span data-icon="arrowLeft" aria-hidden="true"></span>
+                    <span>Quay lại</span>
+                </button>
+                <div class="osd-title-group">
+                    <div id="player-movie-title" class="osd-movie-title">Tên bộ phim</div>
+                    <div class="osd-meta-row">
+                        <span id="player-episode-badge" class="osd-ep-badge">Tập 1</span>
+                        <span id="player-stream-badge" class="osd-stream-badge">HTML5 HD</span>
+                    </div>
+                </div>
+                <div class="osd-top-right">
+                    <button type="button" id="btn-player-engine" class="osd-pill-btn" data-focusable="true" title="Đổi bộ giải mã Video trên TV Samsung">
+                        <span id="player-engine-label">Giải mã: Auto</span>
+                    </button>
+                    <button type="button" id="btn-player-autonext" class="osd-pill-btn" data-focusable="true">
+                        <span id="player-autonext-label">Auto Next: BẬT</span>
+                    </button>
+                    <button type="button" id="btn-player-speed" class="osd-pill-btn" data-focusable="true">
+                        <span id="player-speed-label">1.0x</span>
+                    </button>
+                    <button type="button" id="btn-player-fit" class="osd-pill-btn" data-focusable="true">
+                        <span id="player-fit-label">Vừa màn hình</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="osd-bottom-panel">
+                <!-- Focusable Scrubber Bar -->
+                <div class="scrubber-row" data-focus-row="osd-scrub">
+                    <span id="player-time-current" class="time-readout">00:00</span>
+                    <div id="player-scrubber" class="scrubber-track" tabindex="0" role="slider"
+                        aria-label="Thanh tiến độ video (Trái/Phải để tua)" data-focusable="true">
+                        <div id="player-buffered-bar" class="scrubber-buffered"></div>
+                        <div id="player-progress-bar" class="scrubber-fill">
+                            <span class="scrubber-thumb"></span>
+                        </div>
+                    </div>
+                    <span id="player-time-total" class="time-readout">00:00</span>
+                </div>
+
+                <!-- Transport & Episode Controls -->
+                <div class="osd-controls-deck" data-focus-row="osd-deck">
+                    <div class="deck-left">
+                        <button type="button" id="btn-player-prev-ep" class="osd-ctrl-btn" data-focusable="true" title="Tập trước">
+                            <span data-icon="skipBack" aria-hidden="true"></span>
+                            <span>Tập trước</span>
+                        </button>
+                        <button type="button" id="btn-player-rw" class="osd-ctrl-btn" data-focusable="true" title="Tua lùi">
+                            <span data-icon="rewind" aria-hidden="true"></span>
+                            <span id="player-rw-label">-10s</span>
+                        </button>
+                        <button type="button" id="btn-player-playpause" class="osd-ctrl-btn osd-play-primary" data-focusable="true" data-autofocus="true">
+                            <span id="player-play-icon" data-icon="pause" aria-hidden="true"></span>
+                            <span id="player-play-label">Tạm dừng</span>
+                        </button>
+                        <button type="button" id="btn-player-ff" class="osd-ctrl-btn" data-focusable="true" title="Tua tới">
+                            <span data-icon="fastForward" aria-hidden="true"></span>
+                            <span id="player-ff-label">+10s</span>
+                        </button>
+                        <button type="button" id="btn-player-next-ep" class="osd-ctrl-btn" data-focusable="true" title="Tập tiếp theo">
+                            <span data-icon="skipForward" aria-hidden="true"></span>
+                            <span>Tập tiếp</span>
+                        </button>
+                    </div>
+
+                    <div class="deck-right">
+                        <button type="button" id="btn-player-episodes" class="osd-ctrl-btn" data-focusable="true">
+                            <span data-icon="list" aria-hidden="true"></span>
+                            <span id="player-ep-count-label">Chọn tập</span>
+                        </button>
+                        <button type="button" id="btn-player-voldown" class="osd-icon-only" data-focusable="true" aria-label="Giảm âm lượng">
+                            <span data-icon="volDown"></span>
+                        </button>
+                        <button type="button" id="btn-player-mute" class="osd-ctrl-btn osd-vol-pill" data-focusable="true" aria-label="Bật hoặc tắt tiếng">
+                            <span id="player-vol-icon" data-icon="volume"></span>
+                            <span id="player-vol-label">85%</span>
+                        </button>
+                        <button type="button" id="btn-player-volup" class="osd-icon-only" data-focusable="true" aria-label="Tăng âm lượng">
+                            <span data-icon="volUp"></span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Episode Selector Drawer inside Video Player -->
+        <aside id="player-episode-drawer" class="episode-drawer is-hidden" aria-label="Chọn tập phim">
+            <div class="drawer-header" data-focus-row="drawer-head">
+                <div>
+                    <h3 class="drawer-title">Danh sách tập phim</h3>
+                    <p id="drawer-subtitle" class="drawer-sub">Chọn tập để phát ngay</p>
+                </div>
+                <button type="button" id="btn-drawer-close" class="icon-btn" data-focusable="true" aria-label="Đóng danh sách tập">
+                    <span data-icon="close"></span>
+                </button>
+            </div>
+            <div id="drawer-episode-list" class="drawer-ep-list tv-scroll-area"></div>
+        </aside>
+    </div>
+
+    <!-- UNIVERSAL MODAL CONTAINER -->
+    <div id="modal-backdrop" class="modal-backdrop is-hidden" role="dialog" aria-modal="true">
+        <div id="modal-card" class="modal-card">
+            <div class="modal-header">
+                <h2 id="modal-title" class="modal-title">Tiêu đề</h2>
+                <button type="button" id="btn-modal-close" class="icon-btn" data-focusable="true" aria-label="Đóng hộp thoại">
+                    <span data-icon="close"></span>
+                </button>
+            </div>
+            <div id="modal-body" class="modal-body"></div>
+            <div id="modal-footer" class="modal-footer" data-focus-row="modal-actions"></div>
+        </div>
+    </div>
+
+    <!-- TOAST NOTIFICATION -->
+    <div id="tv-toast" class="tv-toast is-hidden" role="status" aria-live="polite"></div>
+
+    <!-- SCRIPTS (Classic ordered scripts for 100% file:// & wgt:// Tizen WebRuntime compatibility) -->
+    <script src="$WEBAPIS/webapis/webapis.js"></script>
+    <script src="js/hls.min.js"></script>
+    <script src="js/storage.js"></script>
+    <script src="js/remote.js"></script>
+    <script src="js/resolver.js"></script>
+    <script src="js/player.js"></script>
+    <script src="js/app.js"></script>
+</body>
+</html>

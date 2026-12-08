@@ -1,0 +1,1178 @@
+(function (window) {
+    'use strict';
+
+    var SPEEDS = [1.0, 1.25, 1.5, 2.0];
+    var ENGINE_MODES = ['auto', 'avplay', 'web'];
+    var ENGINE_LABELS = {
+        auto: 'Giải mã: Auto',
+        avplay: 'Giải mã: AVPlay TV',
+        web: 'Giải mã: Web HLS'
+    };
+
+    var videoEl = null;
+    var overlayEl = null;
+    var osdEl = null;
+    var spinnerEl = null;
+    var errorBoxEl = null;
+    var hudEl = null;
+    var autoNextCardEl = null;
+    var drawerEl = null;
+
+    var hlsInstance = null;
+    var activeMode = 'web'; // 'web' | 'avplay'
+    var playbackToken = 0;
+    var avCurrentSec = 0;
+    var avDurationSec = 0;
+    var avPaused = false;
+
+    var isOpen = false;
+    var isDrawerOpen = false;
+    var osdTimer = null;
+    var hudTimer = null;
+    var saveInterval = null;
+    var autoNextTimer = null;
+    var autoNextRemaining = 0;
+    var speedIndex = 0;
+
+    // Current session context
+    var session = {
+        movie: null,
+        episodes: [],
+        episodeIndex: 0,
+        directTitle: '',
+        directUrl: '',
+        resumeTargetSec: 0,
+        hasAppliedResume: false
+    };
+
+    function canUseAvPlay() {
+        return !!(window.webapis && window.webapis.avplay && window.self === window.top);
+    }
+
+    function getEnginePref() {
+        var s = window.TVStorage.getSettings();
+        return ENGINE_LABELS[s.playerEngine] ? s.playerEngine : 'auto';
+    }
+
+    function formatTime(sec) {
+        if (!sec || !isFinite(sec) || sec < 0) return '00:00';
+        var total = Math.floor(sec);
+        var hrs = Math.floor(total / 3600);
+        var mins = Math.floor((total % 3600) / 60);
+        var secs = total % 60;
+        var mm = mins < 10 ? '0' + mins : String(mins);
+        var ss = secs < 10 ? '0' + secs : String(secs);
+        if (hrs > 0) {
+            return hrs + ':' + mm + ':' + ss;
+        }
+        return mm + ':' + ss;
+    }
+
+    function isHlsUrl(url) {
+        if (!url) return false;
+        return /\.m3u8(\?|#|$)/i.test(url) || /format=m3u8/i.test(url);
+    }
+
+    function getCurrentTimeSec() {
+        if (activeMode === 'avplay') return avCurrentSec || 0;
+        return (videoEl && videoEl.currentTime) ? videoEl.currentTime : 0;
+    }
+
+    function getDurationSec() {
+        if (activeMode === 'avplay') return avDurationSec || 0;
+        return (videoEl && isFinite(videoEl.duration)) ? videoEl.duration : 0;
+    }
+
+    function isCurrentlyPaused() {
+        if (activeMode === 'avplay') {
+            if (canUseAvPlay()) {
+                try {
+                    var st = window.webapis.avplay.getState();
+                    if (st === 'PAUSED') return true;
+                    if (st === 'PLAYING') return false;
+                } catch (e) {}
+            }
+            return avPaused;
+        }
+        return videoEl ? videoEl.paused : true;
+    }
+
+    function destroyHls() {
+        if (hlsInstance) {
+            try {
+                hlsInstance.destroy();
+            } catch (e) {}
+            hlsInstance = null;
+        }
+    }
+
+    function ensureAvPlayObject() {
+        var existing = document.getElementById('av-player-obj');
+        if (existing) return existing;
+        var obj = document.createElement('object');
+        obj.id = 'av-player-obj';
+        obj.setAttribute('type', 'application/avplayer');
+        overlayEl.insertBefore(obj, videoEl);
+        return obj;
+    }
+
+    function stopAndRemoveAvPlay() {
+        if (canUseAvPlay() && document.getElementById('av-player-obj')) {
+            try { window.webapis.avplay.stop(); } catch (e) {}
+            try { window.webapis.avplay.close(); } catch (e) {}
+        }
+        var obj = document.getElementById('av-player-obj');
+        if (obj && obj.parentNode) {
+            obj.parentNode.removeChild(obj);
+        }
+        document.documentElement.classList.remove('avplay-active');
+        avCurrentSec = 0;
+        avDurationSec = 0;
+        avPaused = false;
+    }
+
+    function stopWebVideo() {
+        destroyHls();
+        if (videoEl) {
+            try {
+                videoEl.pause();
+                videoEl.removeAttribute('src');
+                videoEl.load();
+            } catch (e) {}
+        }
+    }
+
+    function showHud(text) {
+        if (!hudEl) return;
+        hudEl.textContent = text;
+        hudEl.classList.remove('is-hidden');
+        clearTimeout(hudTimer);
+        hudTimer = setTimeout(function () {
+            hudEl.classList.add('is-hidden');
+        }, 1300);
+    }
+
+    function showOsd(keepAlive) {
+        if (!osdEl) return;
+        osdEl.classList.remove('osd-hidden');
+        clearTimeout(osdTimer);
+        if (!keepAlive && !isCurrentlyPaused() && !isDrawerOpen) {
+            osdTimer = setTimeout(function () {
+                if (!isCurrentlyPaused() && !isDrawerOpen && autoNextCardEl.classList.contains('is-hidden')) {
+                    osdEl.classList.add('osd-hidden');
+                }
+            }, 4500);
+        }
+    }
+
+    function hideOsd() {
+        if (!osdEl) return;
+        clearTimeout(osdTimer);
+        osdEl.classList.add('osd-hidden');
+    }
+
+    function isOsdVisible() {
+        return osdEl && !osdEl.classList.contains('osd-hidden');
+    }
+
+    function cancelAutoNext() {
+        if (autoNextTimer) {
+            clearInterval(autoNextTimer);
+            autoNextTimer = null;
+        }
+        if (autoNextCardEl && !autoNextCardEl.classList.contains('is-hidden')) {
+            autoNextCardEl.classList.add('is-hidden');
+            if (window.TVRemote && window.TVRemote.hasScope('autonext')) {
+                window.TVRemote.popScope('autonext');
+            }
+        }
+    }
+
+    function getCurrentEpisodeObj() {
+        if (session.episodes && session.episodes[session.episodeIndex]) {
+            return session.episodes[session.episodeIndex];
+        }
+        return {
+            id: 'direct_ep',
+            name: 'Luồng trực tiếp',
+            url: session.directUrl
+        };
+    }
+
+    function persistCurrentPosition(silent) {
+        if (!isOpen) return;
+        var ep = getCurrentEpisodeObj();
+        if (!ep || !ep.url) return;
+        var cur = getCurrentTimeSec();
+        var dur = getDurationSec();
+        if (cur < 2 && dur === 0) return;
+
+        window.TVStorage.updatePlaybackProgress({
+            movieId: session.movie ? session.movie.id : 'direct_stream',
+            movieTitle: session.movie ? session.movie.title : (session.directTitle || 'Video Trực Tuyến'),
+            poster: session.movie ? session.movie.poster : '',
+            backdropColor: session.movie ? session.movie.backdropColor : '#E11D48',
+            episodeId: ep.id,
+            episodeName: ep.name,
+            episodeIndex: session.episodeIndex,
+            videoUrl: ep.url,
+            position: cur,
+            duration: dur > 0 ? dur : 0
+        }, silent !== false);
+    }
+
+    function syncControlsUI() {
+        if (!videoEl) return;
+        var settings = window.TVStorage.getSettings();
+        var ep = getCurrentEpisodeObj();
+        var pref = getEnginePref();
+
+        document.getElementById('player-movie-title').textContent =
+            session.movie ? session.movie.title : (session.directTitle || 'Trình phát Video');
+        document.getElementById('player-episode-badge').textContent = ep.name || ('Tập ' + (session.episodeIndex + 1));
+
+        var modeTag = activeMode === 'avplay' ? 'Samsung AVPlay' : (isHlsUrl(ep.url) ? 'Web HLS' : 'HTML5 Video');
+        document.getElementById('player-stream-badge').textContent = modeTag;
+
+        var engineBtnLabel = document.getElementById('player-engine-label');
+        if (engineBtnLabel) {
+            engineBtnLabel.textContent = ENGINE_LABELS[pref];
+        }
+
+        document.getElementById('player-autonext-label').textContent =
+            'Auto Next: ' + (settings.autoNext ? 'BẬT' : 'TẮT');
+        document.getElementById('player-speed-label').textContent =
+            SPEEDS[speedIndex].toFixed(2).replace(/\.00$/, '.0').replace(/0$/, '') + 'x';
+        document.getElementById('player-fit-label').textContent =
+            settings.videoFit === 'cover' ? 'Đầy màn hình' : 'Vừa màn hình';
+
+        videoEl.classList.toggle('fit-cover', settings.videoFit === 'cover');
+        if (activeMode === 'avplay' && canUseAvPlay()) {
+            try {
+                window.webapis.avplay.setDisplayMethod(
+                    settings.videoFit === 'cover'
+                        ? 'PLAYER_DISPLAY_MODE_FULL_SCREEN'
+                        : 'PLAYER_DISPLAY_MODE_LETTER_BOX'
+                );
+            } catch (e) {}
+        }
+
+        var step = settings.seekStep || 10;
+        document.getElementById('player-rw-label').textContent = '-' + step + 's';
+        document.getElementById('player-ff-label').textContent = '+' + step + 's';
+
+        var playLabel = document.getElementById('player-play-label');
+        var playIcon = document.getElementById('player-play-icon');
+        if (isCurrentlyPaused()) {
+            playLabel.textContent = 'Phát';
+            if (window.TVIcons) playIcon.innerHTML = window.TVIcons.get('play');
+        } else {
+            playLabel.textContent = 'Tạm dừng';
+            if (window.TVIcons) playIcon.innerHTML = window.TVIcons.get('pause');
+        }
+
+        var hasPrev = session.episodes.length > 1 && session.episodeIndex > 0;
+        var hasNext = session.episodes.length > 1 && session.episodeIndex < session.episodes.length - 1;
+        document.getElementById('btn-player-prev-ep').style.opacity = hasPrev ? '1' : '0.42';
+        document.getElementById('btn-player-next-ep').style.opacity = hasNext ? '1' : '0.42';
+
+        var epListBtn = document.getElementById('btn-player-episodes');
+        document.getElementById('player-ep-count-label').textContent =
+            session.episodes.length > 0
+                ? ('Chọn tập (' + (session.episodeIndex + 1) + '/' + session.episodes.length + ')')
+                : 'Chọn tập';
+        epListBtn.style.display = session.episodes.length > 0 ? 'inline-flex' : 'none';
+
+        var volPct = videoEl.muted ? 0 : Math.round(videoEl.volume * 100);
+        if (canUseAvPlay() && window.tizen && window.tizen.tvaudiocontrol) {
+            try {
+                volPct = window.tizen.tvaudiocontrol.isMute() ? 0 : window.tizen.tvaudiocontrol.getVolume();
+            } catch (e) {}
+        }
+        document.getElementById('player-vol-label').textContent = volPct === 0 ? 'Tắt tiếng' : (volPct + '%');
+        var volIcon = document.getElementById('player-vol-icon');
+        if (window.TVIcons) {
+            volIcon.innerHTML = window.TVIcons.get(volPct === 0 ? 'volMute' : 'volume');
+        }
+    }
+
+    function updateTimelineUI() {
+        var cur = getCurrentTimeSec();
+        var dur = getDurationSec();
+        document.getElementById('player-time-current').textContent = formatTime(cur);
+        document.getElementById('player-time-total').textContent = dur > 0 ? formatTime(dur) : '--:--';
+
+        var pct = dur > 0 ? Math.min(100, (cur / dur) * 100) : 0;
+        document.getElementById('player-progress-bar').style.width = pct + '%';
+
+        if (activeMode === 'web' && videoEl && videoEl.buffered && videoEl.buffered.length > 0 && dur > 0) {
+            var bufEnd = videoEl.buffered.end(videoEl.buffered.length - 1);
+            var bufPct = Math.min(100, (bufEnd / dur) * 100);
+            document.getElementById('player-buffered-bar').style.width = bufPct + '%';
+        }
+    }
+
+    function startAvPlayEngine(url, token, allowFallbackToWeb) {
+        stopWebVideo();
+        stopAndRemoveAvPlay();
+        activeMode = 'avplay';
+        ensureAvPlayObject();
+        videoEl.style.display = 'none';
+
+        syncControlsUI();
+
+        try {
+            window.webapis.avplay.open(url);
+            var w = window.innerWidth || 1920;
+            var h = window.innerHeight || 1080;
+            // AVPlay coordinate space on FHD base resolution is 1920x1080
+            window.webapis.avplay.setDisplayRect(0, 0, 1920, 1080);
+            var fit = window.TVStorage.getSettings().videoFit;
+            window.webapis.avplay.setDisplayMethod(
+                fit === 'cover' ? 'PLAYER_DISPLAY_MODE_FULL_SCREEN' : 'PLAYER_DISPLAY_MODE_LETTER_BOX'
+            );
+
+            window.webapis.avplay.setListener({
+                onbufferingstart: function () {
+                    if (playbackToken !== token) return;
+                    spinnerEl.classList.remove('is-hidden');
+                },
+                onbufferingprogress: function () {},
+                onbufferingcomplete: function () {
+                    if (playbackToken !== token) return;
+                    spinnerEl.classList.add('is-hidden');
+                    document.documentElement.classList.add('avplay-active');
+                },
+                oncurrentplaytime: function (currentTimeMs) {
+                    if (playbackToken !== token || activeMode !== 'avplay') return;
+                    document.documentElement.classList.add('avplay-active');
+                    spinnerEl.classList.add('is-hidden');
+                    avCurrentSec = (currentTimeMs || 0) / 1000;
+                    try {
+                        var dMs = window.webapis.avplay.getDuration();
+                        if (dMs > 0) avDurationSec = dMs / 1000;
+                    } catch (e) {}
+                    updateTimelineUI();
+                },
+                onstreamcompleted: function () {
+                    if (playbackToken !== token || activeMode !== 'avplay') return;
+                    handleVideoEnded();
+                },
+                onerror: function (errType) {
+                    if (playbackToken !== token || activeMode !== 'avplay') return;
+                    console.error('[TVPlayer] AVPlay error:', errType);
+                    if (allowFallbackToWeb) {
+                        showHud('Đang chuyển sang bộ giải mã Web HLS...');
+                        startWebEngine(url, token, false);
+                    } else {
+                        spinnerEl.classList.add('is-hidden');
+                        showStreamError('Bộ giải mã phần cứng AVPlay báo lỗi (' + errType + '). Hãy bấm "Thử tải lại" hoặc đổi Server phim khác.');
+                    }
+                }
+            });
+
+            window.webapis.avplay.prepareAsync(function () {
+                if (playbackToken !== token || activeMode !== 'avplay') return;
+                try {
+                    var durMs = window.webapis.avplay.getDuration();
+                    if (durMs > 0) avDurationSec = durMs / 1000;
+                    document.documentElement.classList.add('avplay-active');
+                    spinnerEl.classList.add('is-hidden');
+                    hideStreamError();
+
+                    if (!session.hasAppliedResume && session.resumeTargetSec > 5) {
+                        session.hasAppliedResume = true;
+                        if (avDurationSec <= 0 || session.resumeTargetSec < avDurationSec - 4) {
+                            window.webapis.avplay.seekTo(Math.floor(session.resumeTargetSec * 1000));
+                            avCurrentSec = session.resumeTargetSec;
+                            showHud('Tiếp tục từ ' + formatTime(session.resumeTargetSec));
+                        }
+                    }
+
+                    window.webapis.avplay.play();
+                    avPaused = false;
+                    syncControlsUI();
+                    showOsd();
+                } catch (playErr) {
+                    if (allowFallbackToWeb) {
+                        startWebEngine(url, token, false);
+                    } else {
+                        spinnerEl.classList.add('is-hidden');
+                        showStreamError('Không thể bắt đầu phát qua AVPlay: ' + playErr.message);
+                    }
+                }
+            }, function (prepErr) {
+                if (playbackToken !== token || activeMode !== 'avplay') return;
+                console.error('[TVPlayer] AVPlay prepareAsync error:', prepErr);
+                if (allowFallbackToWeb) {
+                    startWebEngine(url, token, false);
+                } else {
+                    spinnerEl.classList.add('is-hidden');
+                    showStreamError('Không thể nạp luồng video vào AVPlay. Hãy thử đổi sang Giải mã Web HLS.');
+                }
+            });
+        } catch (err) {
+            if (allowFallbackToWeb) {
+                startWebEngine(url, token, false);
+            } else {
+                spinnerEl.classList.add('is-hidden');
+                showStreamError('Thiết bị không hỗ trợ khởi tạo AVPlay cho luồng này.');
+            }
+        }
+    }
+
+    function startWebEngine(url, token, allowFallbackToAvPlay) {
+        stopAndRemoveAvPlay();
+        stopWebVideo();
+        activeMode = 'web';
+        videoEl.style.display = 'block';
+
+        var settings = window.TVStorage.getSettings();
+        videoEl.volume = Math.max(0, Math.min(1, (settings.volume || 85) / 100));
+        videoEl.playbackRate = SPEEDS[speedIndex];
+
+        syncControlsUI();
+
+        var mediaRecoveryAttempts = 0;
+        var networkRecoveryAttempts = 0;
+        var triedNativeM3u8 = false;
+
+        if (isHlsUrl(url) && window.Hls && window.Hls.isSupported()) {
+            // CRITICAL ON SAMSUNG TIZEN WRT: enableWorker MUST be false (file:// origin blocks blob: workers!)
+            hlsInstance = new window.Hls({
+                enableWorker: false,
+                lowLatencyMode: false,
+                backBufferLength: 30,
+                maxBufferLength: 30
+            });
+            hlsInstance.loadSource(url);
+            hlsInstance.attachMedia(videoEl);
+
+            hlsInstance.on(window.Hls.Events.MANIFEST_PARSED, function () {
+                if (playbackToken !== token) return;
+                var playPromise = videoEl.play();
+                if (playPromise && playPromise.catch) {
+                    playPromise.catch(function () { syncControlsUI(); });
+                }
+            });
+
+            hlsInstance.on(window.Hls.Events.ERROR, function (ev, data) {
+                if (playbackToken !== token || !data || !data.fatal) return;
+                console.warn('[TVPlayer] HLS fatal error:', data.type, data.details);
+
+                if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveryAttempts < 1) {
+                    mediaRecoveryAttempts++;
+                    hlsInstance.recoverMediaError();
+                    return;
+                }
+
+                if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR && networkRecoveryAttempts < 1) {
+                    networkRecoveryAttempts++;
+                    hlsInstance.startLoad();
+                    return;
+                }
+
+                // Fallback 1: On Samsung TV, switch automatically to hardware AVPlay decoder!
+                if (allowFallbackToAvPlay && canUseAvPlay()) {
+                    showHud('Chuyển sang giải mã phần cứng Samsung AVPlay...');
+                    startAvPlayEngine(url, token, false);
+                    return;
+                }
+
+                // Fallback 2: Try Tizen WebKit/Chromium native <video src="...m3u8">
+                if (!triedNativeM3u8) {
+                    triedNativeM3u8 = true;
+                    destroyHls();
+                    videoEl.src = url;
+                    videoEl.load();
+                    var np = videoEl.play();
+                    if (np && np.catch) np.catch(function () {});
+                    return;
+                }
+
+                spinnerEl.classList.add('is-hidden');
+                showStreamError('Lỗi giải mã luồng HLS (' + (data.details || data.type) + '). Bạn có thể bấm "Đổi sang Giải mã AVPlay TV" hoặc thử Server khác.');
+            });
+        } else {
+            videoEl.src = url;
+            videoEl.load();
+            var p = videoEl.play();
+            if (p && p.catch) {
+                p.catch(function () {
+                    spinnerEl.classList.add('is-hidden');
+                    syncControlsUI();
+                });
+            }
+        }
+    }
+
+    function loadCurrentEpisode(overrideStartSec) {
+        playbackToken++;
+        var token = playbackToken;
+
+        cancelAutoNext();
+        hideStreamError();
+        spinnerEl.classList.remove('is-hidden');
+
+        var ep = getCurrentEpisodeObj();
+        var settings = window.TVStorage.getSettings();
+
+        session.hasAppliedResume = false;
+        session.resumeTargetSec = 0;
+
+        if (typeof overrideStartSec === 'number' && overrideStartSec > 0) {
+            session.resumeTargetSec = overrideStartSec;
+        } else if (settings.autoResume && session.movie) {
+            var saved = window.TVStorage.getEpisodeProgress(session.movie.id, ep.id);
+            if (saved && saved.position > 5 && (saved.percent || 0) < 96) {
+                session.resumeTargetSec = saved.position;
+            }
+        }
+
+        renderEpisodeDrawerList();
+        showOsd();
+
+        var pref = getEnginePref();
+        var avBtn = document.getElementById('btn-video-err-avplay');
+        if (avBtn) {
+            avBtn.style.display = canUseAvPlay() ? 'inline-flex' : 'none';
+        }
+
+        if (pref === 'avplay' && canUseAvPlay()) {
+            startAvPlayEngine(ep.url, token, false);
+        } else if (pref === 'web') {
+            startWebEngine(ep.url, token, false);
+        } else {
+            // 'auto': try workerless Web HLS first, and auto-fallback to Samsung AVPlay on TV if codec requires hardware decode!
+            startWebEngine(ep.url, token, true);
+        }
+    }
+
+    function showStreamError(msg) {
+        if (window.TVRemote && window.TVRemote.hasScope('video-error')) {
+            window.TVRemote.popScope('video-error');
+        }
+        document.getElementById('video-error-detail').textContent = msg;
+        errorBoxEl.classList.remove('is-hidden');
+        window.TVRemote.pushScope('video-error', errorBoxEl);
+    }
+
+    function hideStreamError() {
+        if (!errorBoxEl.classList.contains('is-hidden')) {
+            errorBoxEl.classList.add('is-hidden');
+            if (window.TVRemote.hasScope('video-error')) {
+                window.TVRemote.popScope('video-error');
+            }
+        }
+    }
+
+    function togglePlayPause() {
+        if (activeMode === 'avplay' && canUseAvPlay()) {
+            try {
+                var st = window.webapis.avplay.getState();
+                if (st === 'PLAYING') {
+                    window.webapis.avplay.pause();
+                    avPaused = true;
+                    persistCurrentPosition(true);
+                    showHud('❚❚ Tạm dừng');
+                } else if (st === 'PAUSED' || st === 'READY') {
+                    window.webapis.avplay.play();
+                    avPaused = false;
+                    showHud('▶ Phát');
+                }
+            } catch (e) {}
+            syncControlsUI();
+            showOsd();
+            return;
+        }
+
+        if (!videoEl) return;
+        if (videoEl.paused) {
+            var p = videoEl.play();
+            if (p && p.catch) p.catch(function () {});
+            showHud('▶ Phát');
+        } else {
+            videoEl.pause();
+            persistCurrentPosition(true);
+            showHud('❚❚ Tạm dừng');
+        }
+        syncControlsUI();
+        showOsd();
+    }
+
+    function seekBy(deltaSec) {
+        var dur = getDurationSec();
+        if (dur <= 0) return;
+        var cur = getCurrentTimeSec();
+        var target = Math.max(0, Math.min(dur - 1, cur + deltaSec));
+
+        if (activeMode === 'avplay' && canUseAvPlay()) {
+            try {
+                if (deltaSec > 0) {
+                    window.webapis.avplay.jumpForward(Math.floor(deltaSec * 1000));
+                } else {
+                    window.webapis.avplay.jumpBackward(Math.floor(Math.abs(deltaSec) * 1000));
+                }
+                avCurrentSec = target;
+            } catch (e) {}
+        } else if (videoEl) {
+            videoEl.currentTime = target;
+        }
+
+        updateTimelineUI();
+        var sign = deltaSec > 0 ? '+' : '';
+        showHud(sign + deltaSec + 's • ' + formatTime(target));
+        showOsd();
+    }
+
+    function adjustVolume(deltaPct) {
+        if (canUseAvPlay() && window.tizen && window.tizen.tvaudiocontrol) {
+            try {
+                window.tizen.tvaudiocontrol.setMute(false);
+                var tvVol = window.tizen.tvaudiocontrol.getVolume();
+                var nextTvVol = Math.max(0, Math.min(100, tvVol + deltaPct));
+                window.tizen.tvaudiocontrol.setVolume(nextTvVol);
+                window.TVStorage.updateSettings({ volume: nextTvVol });
+                syncControlsUI();
+                showHud('Âm lượng TV: ' + nextTvVol + '%');
+                showOsd();
+                return;
+            } catch (e) {}
+        }
+
+        if (!videoEl) return;
+        videoEl.muted = false;
+        var currentPct = Math.round(videoEl.volume * 100);
+        var nextPct = Math.max(0, Math.min(100, currentPct + deltaPct));
+        videoEl.volume = nextPct / 100;
+        window.TVStorage.updateSettings({ volume: nextPct });
+        syncControlsUI();
+        showHud('Âm lượng: ' + nextPct + '%');
+        showOsd();
+    }
+
+    function toggleMute() {
+        if (canUseAvPlay() && window.tizen && window.tizen.tvaudiocontrol) {
+            try {
+                var muted = !window.tizen.tvaudiocontrol.isMute();
+                window.tizen.tvaudiocontrol.setMute(muted);
+                syncControlsUI();
+                showHud(muted ? 'Đã tắt tiếng TV' : ('Âm lượng TV: ' + window.tizen.tvaudiocontrol.getVolume() + '%'));
+                showOsd();
+                return;
+            } catch (e) {}
+        }
+
+        if (!videoEl) return;
+        videoEl.muted = !videoEl.muted;
+        syncControlsUI();
+        showHud(videoEl.muted ? 'Đã tắt tiếng' : ('Âm lượng: ' + Math.round(videoEl.volume * 100) + '%'));
+        showOsd();
+    }
+
+    function cyclePlayerEngine() {
+        var cur = getEnginePref();
+        var next = ENGINE_MODES[(ENGINE_MODES.indexOf(cur) + 1) % ENGINE_MODES.length];
+        if (next === 'avplay' && !canUseAvPlay()) {
+            next = 'web';
+        }
+        window.TVStorage.updateSettings({ playerEngine: next });
+        var pos = getCurrentTimeSec();
+        showHud('Đổi sang ' + ENGINE_LABELS[next]);
+        loadCurrentEpisode(pos);
+    }
+
+    function switchEpisode(newIndex) {
+        if (!session.episodes || newIndex < 0 || newIndex >= session.episodes.length) {
+            showHud('Không có tập tiếp theo');
+            return false;
+        }
+        persistCurrentPosition(true);
+        session.episodeIndex = newIndex;
+        closeEpisodeDrawer();
+        loadCurrentEpisode(0);
+        showHud('Đang phát: ' + session.episodes[newIndex].name);
+        return true;
+    }
+
+    function renderEpisodeDrawerList() {
+        var container = document.getElementById('drawer-episode-list');
+        if (!container) return;
+        container.innerHTML = '';
+        if (!session.episodes || session.episodes.length === 0) {
+            container.innerHTML = '<div class="empty-state-box">Luồng video đơn lẻ (chưa có danh sách tập).</div>';
+            return;
+        }
+        document.getElementById('drawer-subtitle').textContent =
+            (session.movie ? session.movie.title : '') + ' • ' + session.episodes.length + ' tập';
+
+        for (var i = 0; i < session.episodes.length; i++) {
+            (function (idx) {
+                var ep = session.episodes[idx];
+                var btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'drawer-ep-btn' + (idx === session.episodeIndex ? ' is-playing is-selected' : '');
+                btn.setAttribute('data-focusable', 'true');
+
+                var progText = 'Chưa xem';
+                if (session.movie) {
+                    var p = window.TVStorage.getEpisodeProgress(session.movie.id, ep.id);
+                    if (p && p.position > 0) {
+                        progText = formatTime(p.position) + ' (' + (p.percent || 0) + '%)';
+                    }
+                }
+                if (idx === session.episodeIndex) {
+                    progText = 'Đang phát • ' + progText;
+                }
+
+                var left = document.createElement('div');
+                var titleDiv = document.createElement('div');
+                titleDiv.className = 'drawer-ep-title';
+                titleDiv.textContent = ep.name;
+
+                var subDiv = document.createElement('div');
+                subDiv.className = idx === session.episodeIndex ? 'drawer-ep-sub is-active' : 'drawer-ep-sub';
+                subDiv.textContent = progText;
+
+                left.appendChild(titleDiv);
+                left.appendChild(subDiv);
+
+                var badge = document.createElement('span');
+                badge.className = 'setting-value-pill';
+                badge.textContent = idx === session.episodeIndex ? 'Đang xem' : 'Phát';
+
+                btn.appendChild(left);
+                btn.appendChild(badge);
+
+                btn.addEventListener('click', function () {
+                    switchEpisode(idx);
+                });
+                container.appendChild(btn);
+            })(i);
+        }
+    }
+
+    function openEpisodeDrawer() {
+        if (!session.episodes || session.episodes.length === 0) return;
+        renderEpisodeDrawerList();
+        drawerEl.classList.remove('is-hidden');
+        isDrawerOpen = true;
+        clearTimeout(osdTimer);
+        window.TVRemote.pushScope('ep-drawer', drawerEl);
+    }
+
+    function closeEpisodeDrawer() {
+        if (!isDrawerOpen) return;
+        drawerEl.classList.add('is-hidden');
+        isDrawerOpen = false;
+        if (window.TVRemote.hasScope('ep-drawer')) {
+            window.TVRemote.popScope('ep-drawer');
+        }
+        showOsd();
+    }
+
+    function handleVideoEnded() {
+        persistCurrentPosition(true);
+        syncControlsUI();
+        showOsd(true);
+
+        var settings = window.TVStorage.getSettings();
+        var hasNext = session.episodes && session.episodeIndex < session.episodes.length - 1;
+        if (settings.autoNext && hasNext) {
+            var nextEp = session.episodes[session.episodeIndex + 1];
+            autoNextRemaining = settings.autoNextDelay || 5;
+            var titleEl = document.getElementById('autonext-title');
+            titleEl.textContent = 'Tự động phát "' + nextEp.name + '" sau ' + autoNextRemaining + 's...';
+            autoNextCardEl.classList.remove('is-hidden');
+            window.TVRemote.pushScope('autonext', autoNextCardEl);
+
+            clearInterval(autoNextTimer);
+            autoNextTimer = setInterval(function () {
+                autoNextRemaining--;
+                if (autoNextRemaining <= 0) {
+                    cancelAutoNext();
+                    switchEpisode(session.episodeIndex + 1);
+                } else {
+                    titleEl.textContent = 'Tự động phát "' + nextEp.name + '" sau ' + autoNextRemaining + 's...';
+                }
+            }, 1000);
+        }
+    }
+
+    var TVPlayer = {
+        formatTime: formatTime,
+
+        init: function (callbacks) {
+            callbacks = callbacks || {};
+            videoEl = document.getElementById('tv-video');
+            overlayEl = document.getElementById('video-overlay');
+            osdEl = document.getElementById('video-osd');
+            spinnerEl = document.getElementById('video-spinner');
+            errorBoxEl = document.getElementById('video-error-box');
+            hudEl = document.getElementById('video-hud-feedback');
+            autoNextCardEl = document.getElementById('video-autonext-card');
+            drawerEl = document.getElementById('player-episode-drawer');
+
+            var savedTokenOnEvent = function () { return playbackToken; };
+
+            videoEl.addEventListener('loadedmetadata', function () {
+                if (!isOpen || activeMode !== 'web') return;
+                spinnerEl.classList.add('is-hidden');
+                hideStreamError();
+                if (!session.hasAppliedResume && session.resumeTargetSec > 5) {
+                    session.hasAppliedResume = true;
+                    if (!isFinite(videoEl.duration) || session.resumeTargetSec < videoEl.duration - 4) {
+                        videoEl.currentTime = session.resumeTargetSec;
+                        showHud('Tiếp tục từ ' + formatTime(session.resumeTargetSec));
+                    }
+                }
+                updateTimelineUI();
+                syncControlsUI();
+            });
+
+            videoEl.addEventListener('canplay', function () {
+                if (!isOpen || activeMode !== 'web') return;
+                spinnerEl.classList.add('is-hidden');
+                syncControlsUI();
+            });
+
+            videoEl.addEventListener('waiting', function () {
+                if (!isOpen || activeMode !== 'web') return;
+                spinnerEl.classList.remove('is-hidden');
+            });
+
+            videoEl.addEventListener('playing', function () {
+                if (!isOpen || activeMode !== 'web') return;
+                spinnerEl.classList.add('is-hidden');
+                hideStreamError();
+                syncControlsUI();
+                showOsd();
+            });
+
+            videoEl.addEventListener('pause', function () {
+                if (!isOpen || activeMode !== 'web') return;
+                syncControlsUI();
+                showOsd(true);
+            });
+
+            videoEl.addEventListener('timeupdate', function () {
+                if (!isOpen || activeMode !== 'web') return;
+                updateTimelineUI();
+            });
+
+            videoEl.addEventListener('ended', function () {
+                if (!isOpen || activeMode !== 'web') return;
+                handleVideoEnded();
+            });
+
+            videoEl.addEventListener('error', function () {
+                if (!isOpen || activeMode !== 'web') return;
+                // Ignore empty src teardown errors
+                if (!videoEl.getAttribute('src') && !hlsInstance) return;
+                // If HLS.js is active, let HLS.js error handler manage recovery & fallback first
+                if (hlsInstance) return;
+
+                var ep = getCurrentEpisodeObj();
+                if (getEnginePref() === 'auto' && canUseAvPlay() && ep && ep.url) {
+                    showHud('Chuyển sang giải mã phần cứng Samsung AVPlay...');
+                    startAvPlayEngine(ep.url, savedTokenOnEvent(), false);
+                    return;
+                }
+
+                spinnerEl.classList.add('is-hidden');
+                var errCode = (videoEl.error && videoEl.error.code) ? (' [Mã ' + videoEl.error.code + ']') : '';
+                showStreamError('Không thể giải mã luồng video này' + errCode + '. Trên TV Samsung, hãy bấm "Đổi sang Giải mã AVPlay TV" bên dưới.');
+            });
+
+            // Bind OSD buttons
+            document.getElementById('btn-player-back').addEventListener('click', function () {
+                TVPlayer.close();
+            });
+            var engineBtn = document.getElementById('btn-player-engine');
+            if (engineBtn) {
+                engineBtn.addEventListener('click', cyclePlayerEngine);
+            }
+            document.getElementById('btn-player-playpause').addEventListener('click', togglePlayPause);
+            document.getElementById('btn-player-rw').addEventListener('click', function () {
+                seekBy(-(window.TVStorage.getSettings().seekStep || 10));
+            });
+            document.getElementById('btn-player-ff').addEventListener('click', function () {
+                seekBy(window.TVStorage.getSettings().seekStep || 10);
+            });
+            document.getElementById('btn-player-prev-ep').addEventListener('click', function () {
+                switchEpisode(session.episodeIndex - 1);
+            });
+            document.getElementById('btn-player-next-ep').addEventListener('click', function () {
+                switchEpisode(session.episodeIndex + 1);
+            });
+            document.getElementById('btn-player-episodes').addEventListener('click', openEpisodeDrawer);
+            document.getElementById('btn-drawer-close').addEventListener('click', closeEpisodeDrawer);
+
+            document.getElementById('btn-player-voldown').addEventListener('click', function () { adjustVolume(-10); });
+            document.getElementById('btn-player-volup').addEventListener('click', function () { adjustVolume(10); });
+            document.getElementById('btn-player-mute').addEventListener('click', toggleMute);
+
+            document.getElementById('btn-player-autonext').addEventListener('click', function () {
+                var cur = window.TVStorage.getSettings().autoNext;
+                window.TVStorage.updateSettings({ autoNext: !cur });
+                syncControlsUI();
+                showHud('Auto Next: ' + (!cur ? 'BẬT' : 'TẮT'));
+            });
+
+            document.getElementById('btn-player-speed').addEventListener('click', function () {
+                speedIndex = (speedIndex + 1) % SPEEDS.length;
+                if (activeMode === 'avplay' && canUseAvPlay()) {
+                    try { window.webapis.avplay.setSpeed(SPEEDS[speedIndex]); } catch (e) {}
+                } else if (videoEl) {
+                    videoEl.playbackRate = SPEEDS[speedIndex];
+                }
+                syncControlsUI();
+                showHud('Tốc độ: ' + SPEEDS[speedIndex] + 'x');
+            });
+
+            document.getElementById('btn-player-fit').addEventListener('click', function () {
+                var cur = window.TVStorage.getSettings().videoFit;
+                var next = cur === 'cover' ? 'contain' : 'cover';
+                window.TVStorage.updateSettings({ videoFit: next });
+                syncControlsUI();
+                showHud(next === 'cover' ? 'Khung hình: Đầy màn hình' : 'Khung hình: Vừa màn hình');
+            });
+
+            document.getElementById('player-scrubber').addEventListener('click', function (e) {
+                var dur = getDurationSec();
+                if (dur <= 0) return;
+                var rect = e.currentTarget.getBoundingClientRect();
+                if (e.clientX && rect.width > 0) {
+                    var ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                    var target = ratio * dur;
+                    if (activeMode === 'avplay' && canUseAvPlay()) {
+                        try {
+                            window.webapis.avplay.seekTo(Math.floor(target * 1000));
+                            avCurrentSec = target;
+                        } catch (err) {}
+                    } else if (videoEl) {
+                        videoEl.currentTime = target;
+                    }
+                    updateTimelineUI();
+                } else {
+                    togglePlayPause();
+                }
+            });
+
+            document.getElementById('btn-autonext-now').addEventListener('click', function () {
+                cancelAutoNext();
+                switchEpisode(session.episodeIndex + 1);
+            });
+            document.getElementById('btn-autonext-cancel').addEventListener('click', function () {
+                cancelAutoNext();
+                showOsd(true);
+            });
+
+            document.getElementById('btn-video-err-retry').addEventListener('click', function () {
+                hideStreamError();
+                loadCurrentEpisode(session.resumeTargetSec);
+            });
+            var errAvBtn = document.getElementById('btn-video-err-avplay');
+            if (errAvBtn) {
+                errAvBtn.addEventListener('click', function () {
+                    hideStreamError();
+                    if (canUseAvPlay()) {
+                        window.TVStorage.updateSettings({ playerEngine: 'avplay' });
+                        playbackToken++;
+                        var ep = getCurrentEpisodeObj();
+                        spinnerEl.classList.remove('is-hidden');
+                        startAvPlayEngine(ep.url, playbackToken, false);
+                    } else {
+                        showHud('Chỉ hỗ trợ AVPlay trên TV Samsung thật');
+                    }
+                });
+            }
+            document.getElementById('btn-video-err-browser').addEventListener('click', function () {
+                var ep = getCurrentEpisodeObj();
+                var url = ep ? ep.url : '';
+                TVPlayer.close();
+                if (url && typeof callbacks.onOpenInBrowser === 'function') {
+                    callbacks.onOpenInBrowser(url);
+                }
+            });
+            document.getElementById('btn-video-err-close').addEventListener('click', function () {
+                TVPlayer.close();
+            });
+
+            document.addEventListener('visibilitychange', function () {
+                if (document.hidden && isOpen) {
+                    persistCurrentPosition(true);
+                    if (!isCurrentlyPaused()) {
+                        togglePlayPause();
+                    }
+                }
+            });
+        },
+
+        isOpen: function () {
+            return isOpen;
+        },
+
+        openMovie: function (movieId, episodeIndex, explicitStartSec) {
+            var movie = window.TVStorage.getMovieById(movieId);
+            if (!movie || !movie.episodes || movie.episodes.length === 0) {
+                return false;
+            }
+            var idx = typeof episodeIndex === 'number' ? episodeIndex : 0;
+            if (idx < 0 || idx >= movie.episodes.length) idx = 0;
+
+            session.movie = movie;
+            session.episodes = movie.episodes.slice();
+            session.episodeIndex = idx;
+            session.directTitle = '';
+            session.directUrl = '';
+
+            this._mountOverlay();
+            loadCurrentEpisode(explicitStartSec);
+            return true;
+        },
+
+        openDirectUrl: function (url, title, explicitStartSec) {
+            if (!url) return false;
+            session.movie = null;
+            session.episodes = [];
+            session.episodeIndex = 0;
+            session.directUrl = url;
+            session.directTitle = title || 'Video Trực Tuyến';
+
+            this._mountOverlay();
+            loadCurrentEpisode(explicitStartSec);
+            return true;
+        },
+
+        _mountOverlay: function () {
+            isOpen = true;
+            speedIndex = 0;
+            overlayEl.classList.remove('is-hidden');
+            window.TVRemote.pushScope('video-player', overlayEl);
+
+            clearInterval(saveInterval);
+            saveInterval = setInterval(function () {
+                if (isOpen && !isCurrentlyPaused()) {
+                    persistCurrentPosition(true);
+                }
+            }, 3000);
+        },
+
+        close: function () {
+            if (!isOpen) return;
+            playbackToken++;
+            persistCurrentPosition(false);
+            cancelAutoNext();
+            closeEpisodeDrawer();
+            hideStreamError();
+            clearInterval(saveInterval);
+            clearTimeout(osdTimer);
+
+            stopWebVideo();
+            stopAndRemoveAvPlay();
+
+            isOpen = false;
+            overlayEl.classList.add('is-hidden');
+            if (window.TVRemote.hasScope('video-player')) {
+                window.TVRemote.popScope('video-player');
+            }
+        },
+
+        handleRemoteKey: function (action, currentFocusEl) {
+            if (!isOpen) return false;
+
+            var step = window.TVStorage.getSettings().seekStep || 10;
+            if (action === 'PLAY_PAUSE') {
+                togglePlayPause();
+                return true;
+            }
+            if (action === 'PLAY') {
+                if (isCurrentlyPaused()) togglePlayPause();
+                return true;
+            }
+            if (action === 'PAUSE' || action === 'STOP') {
+                if (!isCurrentlyPaused()) togglePlayPause();
+                return true;
+            }
+            if (action === 'FF') {
+                seekBy(step);
+                return true;
+            }
+            if (action === 'RW') {
+                seekBy(-step);
+                return true;
+            }
+            if (action === 'NEXT') {
+                switchEpisode(session.episodeIndex + 1);
+                return true;
+            }
+            if (action === 'PREV') {
+                switchEpisode(session.episodeIndex - 1);
+                return true;
+            }
+
+            if (action === 'BACK') {
+                if (isDrawerOpen) {
+                    closeEpisodeDrawer();
+                    return true;
+                }
+                if (!autoNextCardEl.classList.contains('is-hidden')) {
+                    cancelAutoNext();
+                    return true;
+                }
+                if (isOsdVisible() && !isCurrentlyPaused() && errorBoxEl.classList.contains('is-hidden')) {
+                    hideOsd();
+                    return true;
+                }
+                this.close();
+                return true;
+            }
+
+            if (isDrawerOpen || !autoNextCardEl.classList.contains('is-hidden') || !errorBoxEl.classList.contains('is-hidden')) {
+                return false;
+            }
+
+            if (!isOsdVisible()) {
+                if (action === 'LEFT') {
+                    seekBy(-step);
+                    return true;
+                }
+                if (action === 'RIGHT') {
+                    seekBy(step);
+                    return true;
+                }
+                if (action === 'UP') {
+                    adjustVolume(5);
+                    return true;
+                }
+                if (action === 'DOWN') {
+                    adjustVolume(-5);
+                    return true;
+                }
+                if (action === 'OK') {
+                    showOsd();
+                    window.TVRemote.setFocus(document.getElementById('btn-player-playpause'));
+                    return true;
+                }
+            }
+
+            showOsd();
+
+            if (currentFocusEl && currentFocusEl.id === 'player-scrubber') {
+                if (action === 'LEFT') {
+                    seekBy(-step);
+                    return true;
+                }
+                if (action === 'RIGHT') {
+                    seekBy(step);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    };
+
+    window.TVPlayer = TVPlayer;
+})(window);

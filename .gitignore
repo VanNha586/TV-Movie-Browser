@@ -1,0 +1,5 @@
+Debug/
+Release/
+Build/
+.tizen-rds/
+*.wgt
