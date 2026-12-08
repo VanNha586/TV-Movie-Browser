@@ -57,7 +57,7 @@
         if (!raw) return '';
         var trimmed = String(raw).trim();
         if (!trimmed) return '';
-        if (!/^https?:\/\//i.test(trimmed) && !/^portal:\/\//i.test(trimmed)) {
+        if (!/^https?:\/\//i.test(trimmed) && !/^portal:\/\//i.test(trimmed) && !/^websearch:\/\//i.test(trimmed)) {
             return 'https://' + trimmed;
         }
         return trimmed;

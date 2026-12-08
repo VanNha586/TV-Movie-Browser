@@ -717,11 +717,11 @@
             return;
         }
 
-        if (info.kind === 'search' || info.subKind === 'google') {
+        if (info.kind === 'search' || info.subKind === 'websearch' || info.subKind === 'google') {
             badgeEl.classList.add('is-search');
-            if (textEl) textEl.textContent = 'GOOGLE';
+            if (textEl) textEl.textContent = 'TÌM WEB';
             if (iconEl) iconEl.innerHTML = SVG_ICONS.search;
-            if (goLabelEl) goLabelEl.textContent = 'Tìm Google';
+            if (goLabelEl) goLabelEl.textContent = 'Tìm Web';
             if (goIconEl) goIconEl.innerHTML = SVG_ICONS.search;
             return;
         }
@@ -749,7 +749,8 @@
         var submitLabelEl = document.getElementById('btn-insite-submit-label');
         if (!siteNameEl || !insiteInput) return;
 
-        var isGoogle = window.TVResolver && window.TVResolver.isGoogleSearchUrl && window.TVResolver.isGoogleSearchUrl(currentBrowserContextUrl);
+        var isWebSearch = (window.TVResolver && window.TVResolver.isWebSearchRoute && window.TVResolver.isWebSearchRoute(currentBrowserContextUrl)) ||
+            (window.TVResolver && window.TVResolver.isGoogleSearchUrl && window.TVResolver.isGoogleSearchUrl(currentBrowserContextUrl));
         var isHhkPortal = /^portal:\/\/(hhkungfu|search-hhkungfu)/i.test(currentBrowserContextUrl);
         var isPortal = /^portal:\/\//i.test(currentBrowserContextUrl);
 
@@ -761,10 +762,10 @@
             label = 'HHKungfu 3D';
             placeholder = 'Nhập tên hoạt hình 3D cần tìm riêng trong HHKungfu...';
             btnText = 'Tìm trong HHKungfu';
-        } else if (isPortal || isGoogle) {
+        } else if (isPortal || isWebSearch) {
             label = 'Kho Phim HLS';
-            placeholder = isGoogle
-                ? 'Đang ở Google • Muốn tìm phim phát thẳng không quảng cáo? Gõ vào đây...'
+            placeholder = isWebSearch
+                ? 'Muốn xem phim thẳng không quảng cáo? Tìm riêng trong Kho Phim HLS tại đây...'
                 : 'Nhập tên phim muốn tìm riêng trong Kho Phim HLS & 3D...';
             btnText = 'Tìm trong Kho Phim';
         } else {
@@ -787,7 +788,8 @@
         }
 
         var ctx = currentBrowserContextUrl || 'portal://phim-moi';
-        var isGoogle = window.TVResolver && window.TVResolver.isGoogleSearchUrl && window.TVResolver.isGoogleSearchUrl(ctx);
+        var isWebSearch = (window.TVResolver && window.TVResolver.isWebSearchRoute && window.TVResolver.isWebSearchRoute(ctx)) ||
+            (window.TVResolver && window.TVResolver.isGoogleSearchUrl && window.TVResolver.isGoogleSearchUrl(ctx));
         var iframe = document.getElementById('browser-iframe');
         var isIframeShown = iframe && !iframe.classList.contains('is-hidden');
 
@@ -797,8 +799,8 @@
             return;
         }
 
-        // 2. Currently viewing built-in Kho Phim HLS (or Google Search results page)
-        if (/^portal:\/\//i.test(ctx) || isGoogle) {
+        // 2. Currently viewing built-in Kho Phim HLS (or Web Search results page)
+        if (/^portal:\/\//i.test(ctx) || isWebSearch) {
             navigateBrowserTo('portal://search/' + encodeURIComponent(keyword), true);
             return;
         }
@@ -808,7 +810,9 @@
             ? window.TVResolver.buildInSiteSearchUrl(ctx, keyword)
             : '';
 
-        var isKnownDirectEndpoint = directSiteSearchUrl && !window.TVResolver.isGoogleSearchUrl(directSiteSearchUrl);
+        var isKnownDirectEndpoint = directSiteSearchUrl &&
+            !(window.TVResolver.isWebSearchRoute && window.TVResolver.isWebSearchRoute(directSiteSearchUrl)) &&
+            !window.TVResolver.isGoogleSearchUrl(directSiteSearchUrl);
         if (isKnownDirectEndpoint) {
             navigateBrowserTo(directSiteSearchUrl, true, 'proxy-web');
             return;
@@ -972,6 +976,171 @@
             iframe.src = url;
         }
         setVirtualCursorMode(!!enableCursor);
+    }
+
+    function renderWebSearchResultsView(rawQuery) {
+        var surface = showPortalSurface();
+        if (!surface) return;
+        var query = String(rawQuery || '').trim();
+        var reqToken = ++portalRequestToken;
+
+        var bingDirectUrl = window.TVResolver.buildBingSearchUrl(query);
+        var googleExtUrl = window.TVResolver.buildGoogleSearchUrl(query);
+
+        document.getElementById('browser-status-msg').textContent =
+            'Tìm kiếm Web Trực Tuyến (Không dính CAPTCHA): Dùng phím Lên/Xuống trên Remote chọn trang web bất kỳ và bấm OK để mở ngay trong ứng dụng.';
+
+        surface.innerHTML =
+            '<div class="web-search-header" data-focus-row="websearch-head">' +
+                '<div>' +
+                    '<div class="web-search-title">Kết quả Tìm kiếm Web: "' + escHtml(query) + '"</div>' +
+                    '<div class="web-search-sub">Chọn trang web bên dưới để mở trực tiếp trong TV Browser • Hoặc đổi công cụ tìm kiếm:</div>' +
+                '</div>' +
+                '<div style="display:flex;gap:10px;flex-wrap:wrap;">' +
+                    '<button type="button" id="btn-websearch-open-bing" class="btn-ghost btn-sm" data-focusable="true">' +
+                        '<span class="btn-icon">' + SVG_ICONS.globe + '</span><span>Mở Giao diện Bing Web</span>' +
+                    '</button>' +
+                    '<button type="button" id="btn-websearch-open-google-ext" class="btn-accent-outline btn-sm" data-focusable="true">' +
+                        '<span class="btn-icon">' + SVG_ICONS.tv + '</span><span>Mở Google (Cửa sổ riêng)</span>' +
+                    '</button>' +
+                '</div>' +
+            '</div>' +
+            '<div id="websearch-instant-movies"></div>' +
+            '<div id="websearch-results-box" class="web-search-list">' +
+                '<div class="state-panel">' +
+                    '<div class="spinner-ring"></div>' +
+                    '<div class="state-title">Đang tìm kiếm "' + escHtml(query) + '" trên toàn mạng Internet...</div>' +
+                '</div>' +
+            '</div>';
+
+        var bingBtn = document.getElementById('btn-websearch-open-bing');
+        if (bingBtn) {
+            bingBtn.addEventListener('click', function () {
+                navigateBrowserTo(bingDirectUrl, true, 'proxy-web');
+            });
+        }
+        var gExtBtn = document.getElementById('btn-websearch-open-google-ext');
+        if (gExtBtn) {
+            gExtBtn.addEventListener('click', function () {
+                window.TVResolver.openWithoutIframe(googleExtUrl, 'samsung-browser');
+            });
+        }
+
+        // Parallel non-blocking movie stream match (only for non-site: queries)
+        var movieIntent = !/^site:/i.test(query) ? window.TVResolver.parseMovieIntent(query) : null;
+        var movieKw = (movieIntent && movieIntent.keyword && movieIntent.keyword.length >= 2) ? movieIntent.keyword : '';
+        if (movieKw) {
+            window.TVResolver.searchCatalog(movieKw, 6).then(function (movies) {
+                if (reqToken !== portalRequestToken || !movies || movies.length === 0) return;
+                var mBox = document.getElementById('websearch-instant-movies');
+                if (!mBox) return;
+                mBox.innerHTML =
+                    '<div class="web-instant-movies-box">' +
+                        '<div class="web-instant-heading">' + SVG_ICONS.film + '<span>GỢI Ý PHÁT NGAY KHÔNG QUẢNG CÁO (NGUỒN HLS / 3D KHỚP TỪ KHÓA)</span></div>' +
+                        '<div id="websearch-movies-rail" class="tv-rail-track" data-focus-row="websearch-movies"></div>' +
+                    '</div>';
+                var rail = document.getElementById('websearch-movies-rail');
+                for (var m = 0; m < Math.min(movies.length, 6); m++) {
+                    (function (mov) {
+                        var card = document.createElement('button');
+                        card.type = 'button';
+                        card.className = 'media-card';
+                        card.setAttribute('data-focusable', 'true');
+                        card.innerHTML =
+                            '<div class="media-thumb">' +
+                                createPosterHtml(mov.name, mov.poster, '#E11D48') +
+                                '<span class="card-badge-top">' + escHtml(mov.episodeCurrent || mov.quality) + '</span>' +
+                            '</div>' +
+                            '<div class="media-body">' +
+                                '<div class="media-title">' + escHtml(mov.name) + '</div>' +
+                                '<div class="media-sub"><span>' + escHtml(mov.lang || 'Vietsub') + '</span><span>' + escHtml(mov.year || 'HD') + '</span></div>' +
+                            '</div>';
+                        card.addEventListener('click', function () {
+                            navigateBrowserTo('portal://movie/' + mov.slug, true);
+                        });
+                        rail.appendChild(card);
+                    })(movies[m]);
+                }
+            });
+        }
+
+        window.TVResolver.searchWebInternet(query).then(function (webItems) {
+            if (reqToken !== portalRequestToken) return;
+            var resultsBox = document.getElementById('websearch-results-box');
+            if (!resultsBox) return;
+
+            if (!webItems || webItems.length === 0) {
+                var isPcWithoutProxy = !window.tizen && !window.TVResolver.isProxyReady();
+                resultsBox.innerHTML =
+                    '<div class="state-panel state-panel--error">' +
+                        '<div class="state-icon-ring">' + SVG_ICONS.search + '</div>' +
+                        '<div class="state-title">' + (isPcWithoutProxy ? 'Cần bật dịch vụ Local Proxy (start-pc-proxy.bat) để tìm Web trên máy tính' : 'Chưa lấy được danh sách kết quả Web') + '</div>' +
+                        '<p class="state-desc">' +
+                            (isPcWithoutProxy
+                                ? 'Trên máy tính, trình duyệt chặn CORS khi mở trực tiếp file HTML. Hãy chạy file start-pc-proxy.bat rồi bấm Thử lại (trên TV Samsung dịch vụ này tự động chạy ngầm), hoặc mở Google ở cửa sổ mới:'
+                                : 'Kết nối mạng đang bận hoặc không tìm thấy trang web khớp từ khóa. Bạn có thể bấm Thử lại hoặc mở trên cửa sổ riêng:') +
+                        '</p>' +
+                        '<div class="state-actions">' +
+                            '<button type="button" id="btn-ws-retry" class="btn-primary" data-focusable="true">' +
+                                '<span class="btn-icon">' + SVG_ICONS.refresh + '</span><span>Thử tìm lại</span>' +
+                            '</button>' +
+                            '<button type="button" id="btn-ws-google-tab" class="btn-accent-outline" data-focusable="true">' +
+                                '<span class="btn-icon">' + SVG_ICONS.compass + '</span><span>Mở Google ở Tab mới</span>' +
+                            '</button>' +
+                        '</div>' +
+                    '</div>';
+                var retryWs = document.getElementById('btn-ws-retry');
+                if (retryWs) {
+                    retryWs.addEventListener('click', function () {
+                        window.TVResolver.clearCache();
+                        window.TVResolver.ensureProxyReady(true).then(function () {
+                            renderWebSearchResultsView(query);
+                        });
+                    });
+                    window.TVRemote.setFocus(retryWs);
+                }
+                var gTab = document.getElementById('btn-ws-google-tab');
+                if (gTab) {
+                    gTab.addEventListener('click', function () {
+                        window.TVResolver.openWithoutIframe(googleExtUrl, 'samsung-browser');
+                    });
+                }
+                return;
+            }
+
+            resultsBox.innerHTML = '';
+            for (var i = 0; i < webItems.length; i++) {
+                (function (item) {
+                    var btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'web-result-card';
+                    btn.setAttribute('data-focusable', 'true');
+                    btn.innerHTML =
+                        '<div class="web-result-body">' +
+                            '<div class="web-result-host-row">' +
+                                '<span>' + escHtml(item.host) + '</span>' +
+                                '<span>•</span>' +
+                                '<span class="web-result-url-hint">' + escHtml(item.url) + '</span>' +
+                            '</div>' +
+                            '<div class="web-result-title">' + escHtml(item.title) + '</div>' +
+                            (item.snippet ? '<div class="web-result-snippet">' + escHtml(item.snippet) + '</div>' : '') +
+                        '</div>' +
+                        '<span class="web-result-cta">Mở Web ➔</span>';
+                    btn.addEventListener('click', function () {
+                        navigateBrowserTo(item.url, true);
+                    });
+                    resultsBox.appendChild(btn);
+                })(webItems[i]);
+            }
+
+            if (currentView === 'browser' && !modalOpen && !window.TVPlayer.isOpen()) {
+                var activeTag = document.activeElement ? document.activeElement.tagName.toUpperCase() : '';
+                if (activeTag !== 'INPUT' && activeTag !== 'TEXTAREA') {
+                    var firstWebCard = resultsBox.querySelector('.web-result-card');
+                    if (firstWebCard) window.TVRemote.setFocus(firstWebCard);
+                }
+            }
+        });
     }
 
     function renderPortalCategoryView(catId, pageNum, searchQuery) {
@@ -1511,29 +1680,41 @@
             return;
         }
 
-        // 2. Smart Omnibox Classification: HTTP/Web URL vs Google Search!
+        // 1b. Native 10-Foot CAPTCHA-Free Web Search route (`websearch://<query>`)
+        if (window.TVResolver && window.TVResolver.isWebSearchRoute && window.TVResolver.isWebSearchRoute(trimmed)) {
+            var wsQuery = window.TVResolver.extractWebSearchQuery(trimmed);
+            var urlBarEl = document.getElementById('browser-url-input');
+            if (urlBarEl && document.activeElement !== urlBarEl) {
+                urlBarEl.value = wsQuery;
+            }
+            syncOmniboxIndicator(wsQuery);
+            syncInSiteSearchContext(trimmed);
+
+            detectedVideoUrl = '';
+            document.getElementById('browser-video-btn-label').textContent = 'Video Mode';
+            window.TVStorage.saveBrowserUrl(trimmed);
+
+            if (pushHistory) {
+                browserHistory = browserHistory.slice(0, browserIndex + 1);
+                browserHistory.push(trimmed);
+                browserIndex = browserHistory.length - 1;
+            }
+            syncBrowserNavButtonsState();
+            renderWebSearchResultsView(wsQuery);
+            return;
+        }
+
+        // 2. Smart Omnibox Classification: HTTP/Web URL vs Internet Web Search!
         var omni = (window.TVResolver && typeof window.TVResolver.classifyOmniboxInput === 'function')
             ? window.TVResolver.classifyOmniboxInput(trimmed)
             : null;
 
         if (omni && omni.kind === 'search') {
-            var googleUrl = omni.url;
-            activeExternalWebUrl = googleUrl;
-            document.getElementById('browser-url-input').value = googleUrl;
-            syncOmniboxIndicator(googleUrl);
-            syncInSiteSearchContext(googleUrl);
-
-            detectedVideoUrl = '';
-            document.getElementById('browser-video-btn-label').textContent = 'Video Mode';
-            window.TVStorage.saveBrowserUrl(googleUrl);
-
-            if (pushHistory) {
-                browserHistory = browserHistory.slice(0, browserIndex + 1);
-                browserHistory.push(googleUrl);
-                browserIndex = browserHistory.length - 1;
+            var urlBarSearchEl = document.getElementById('browser-url-input');
+            if (urlBarSearchEl) {
+                urlBarSearchEl.value = omni.query;
             }
-            syncBrowserNavButtonsState();
-            openUrlViaLocalProxyOrGateway(googleUrl, null);
+            navigateBrowserTo(omni.url, pushHistory);
             return;
         }
 

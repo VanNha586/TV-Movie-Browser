@@ -602,10 +602,186 @@
         space: 1, digital: 1, network: 1, page: 1, blog: 1, wiki: 1, buzz: 1, uno: 1
     };
 
+    function buildWebSearchRoute(query) {
+        var q = String(query || '').trim();
+        if (!q) return 'websearch://';
+        return 'websearch://' + encodeURIComponent(q);
+    }
+
     function buildGoogleSearchUrl(query) {
         var q = String(query || '').trim();
-        if (!q) return 'https://www.google.com/webhp?igu=1&hl=vi';
-        return 'https://www.google.com/search?igu=1&hl=vi&q=' + encodeURIComponent(q);
+        if (!q) return 'https://www.google.com/';
+        return 'https://www.google.com/search?hl=vi&q=' + encodeURIComponent(q);
+    }
+
+    function buildBingSearchUrl(query) {
+        var q = String(query || '').trim();
+        if (!q) return 'https://www.bing.com/?mkt=vi-VN';
+        return 'https://www.bing.com/search?q=' + encodeURIComponent(q) + '&mkt=vi-VN';
+    }
+
+    function isWebSearchRoute(rawUrl) {
+        return /^websearch:\/\//i.test(String(rawUrl || '').trim());
+    }
+
+    function extractWebSearchQuery(rawUrl) {
+        var s = String(rawUrl || '').trim();
+        if (isWebSearchRoute(s)) {
+            var payload = s.replace(/^websearch:\/\//i, '');
+            try {
+                return decodeURIComponent(payload);
+            } catch (e) {
+                return payload;
+            }
+        }
+        return extractGoogleSearchQuery(s);
+    }
+
+    function decodeBase64UrlUtf8(b64Url) {
+        if (!b64Url) return '';
+        var std = String(b64Url).replace(/-/g, '+').replace(/_/g, '/');
+        while (std.length % 4 !== 0) std += '=';
+        try {
+            if (typeof window.atob === 'function') {
+                var bin = window.atob(std);
+                var pct = '';
+                for (var i = 0; i < bin.length; i++) {
+                    var hex = bin.charCodeAt(i).toString(16);
+                    pct += '%' + (hex.length < 2 ? '0' + hex : hex);
+                }
+                return decodeURIComponent(pct);
+            }
+        } catch (e) {}
+        try {
+            if (typeof Buffer !== 'undefined') {
+                return new Buffer(std, 'base64').toString('utf8');
+            }
+        } catch (err) {}
+        return '';
+    }
+
+    function parseDuckDuckGoHtmlResults(html) {
+        if (!html) return [];
+        var results = [];
+        var seen = {};
+        var blockRe = /<div[^>]+class="[^"]*\bresult\b[^"]*"[^>]*>([\s\S]*?)<\/div>\s*<\/div>/gi;
+        var anchorFallbackRe = /<a[^>]+class="[^"]*\bresult__a\b[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+
+        function pushCandidate(rawHref, rawTitle, rawSnippet) {
+            var href = decodeHtmlEntities(rawHref || '').trim();
+            if (!href || href.indexOf('duckduckgo.com/y.js') !== -1 || href.indexOf('ad_domain=') !== -1) return;
+            var finalUrl = href;
+            var qPos = href.indexOf('?');
+            if (qPos !== -1 && (href.indexOf('duckduckgo.com/l/') !== -1 || href.indexOf('/l/?') !== -1)) {
+                var qp = parseQueryString(href.slice(qPos + 1));
+                if (qp.uddg) finalUrl = qp.uddg;
+            } else if (href.indexOf('//') === 0) {
+                finalUrl = 'https:' + href;
+            }
+            if (!/^https?:\/\//i.test(finalUrl) || seen[finalUrl]) return;
+            var title = stripHtml(rawTitle);
+            if (!title) return;
+            seen[finalUrl] = true;
+            var u = parseUrlSafe(finalUrl);
+            results.push({
+                title: title,
+                url: finalUrl,
+                host: u ? u.hostname.replace(/^www\./i, '') : finalUrl,
+                snippet: stripHtml(rawSnippet || ''),
+                engine: 'DuckDuckGo'
+            });
+        }
+
+        var bm;
+        while ((bm = blockRe.exec(html)) !== null && results.length < 16) {
+            var block = bm[1];
+            var aMatch = block.match(/<a[^>]+class="[^"]*\bresult__a\b[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+            if (!aMatch) continue;
+            var sMatch = block.match(/<a[^>]+class="[^"]*\bresult__snippet\b[^"]*"[^>]*>([\s\S]*?)<\/a>/i) ||
+                block.match(/<div[^>]+class="[^"]*\bresult__snippet\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+            pushCandidate(aMatch[1], aMatch[2], sMatch ? sMatch[1] : '');
+        }
+
+        if (results.length === 0) {
+            var am;
+            while ((am = anchorFallbackRe.exec(html)) !== null && results.length < 16) {
+                pushCandidate(am[1], am[2], '');
+            }
+        }
+        return results;
+    }
+
+    function parseBingHtmlResults(html) {
+        if (!html) return [];
+        var results = [];
+        var seen = {};
+        var liRe = /<li[^>]+class="[^"]*\bb_algo\b[^"]*"[^>]*>([\s\S]*?)<\/li>/gi;
+        var m;
+        while ((m = liRe.exec(html)) !== null && results.length < 16) {
+            var block = m[1];
+            var h2a = block.match(/<h2[^>]*>[\s\S]*?<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+            if (!h2a) continue;
+            var rawHref = decodeHtmlEntities(h2a[1]).trim();
+            var finalUrl = rawHref;
+            var uMatch = rawHref.match(/[?&]u=a1([^&]+)/);
+            if (uMatch && uMatch[1]) {
+                var decoded = decodeBase64UrlUtf8(uMatch[1]);
+                if (decoded && /^https?:\/\//i.test(decoded)) {
+                    finalUrl = decoded;
+                }
+            }
+            if (!/^https?:\/\//i.test(finalUrl) || seen[finalUrl]) continue;
+            var title = stripHtml(h2a[2]);
+            if (!title) continue;
+            var pMatch = block.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+            seen[finalUrl] = true;
+            var u = parseUrlSafe(finalUrl);
+            results.push({
+                title: title,
+                url: finalUrl,
+                host: u ? u.hostname.replace(/^www\./i, '') : finalUrl,
+                snippet: pMatch ? stripHtml(pMatch[1]).replace(/^\d+\s+thg\s+\d+,\s+\d+\s*[·•-]\s*/i, '') : '',
+                engine: 'Bing'
+            });
+        }
+        return results;
+    }
+
+    /**
+     * Performs CAPTCHA-free Internet Web Search (DuckDuckGo HTML primary + Bing fallback)
+     * and returns structured 10-foot TV web result cards `{ title, url, host, snippet, engine }`.
+     */
+    function searchWebInternet(query) {
+        var q = String(query || '').trim();
+        if (!q) return Promise.resolve([]);
+        var cacheKey = 'web_search:' + q.toLowerCase();
+        var cached = getCachedValue(cacheKey);
+        if (cached) return Promise.resolve(cached);
+
+        var ddgUrl = 'https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q);
+        return smartFetchText(ddgUrl, 'https://duckduckgo.com/')
+            .then(function (html) {
+                var list = parseDuckDuckGoHtmlResults(html);
+                if (list.length > 0) {
+                    setCachedValue(cacheKey, list);
+                    return list;
+                }
+                throw new Error('Empty DDG results');
+            })
+            .catch(function () {
+                var bingUrl = buildBingSearchUrl(q);
+                return smartFetchText(bingUrl, 'https://www.bing.com/')
+                    .then(function (bHtml) {
+                        var bList = parseBingHtmlResults(bHtml);
+                        if (bList.length > 0) {
+                            setCachedValue(cacheKey, bList);
+                        }
+                        return bList;
+                    })
+                    .catch(function () {
+                        return [];
+                    });
+            });
     }
 
     function isGoogleSearchUrl(rawUrl) {
@@ -653,15 +829,31 @@
             };
         }
 
-        // 1. Explicit search prefix: `? keyword` or `g: keyword` forces Google Search even for domain-like strings
+        // 1. Explicit search prefix: `? keyword` or `g: keyword` forces Web Search even for domain-like strings
         if (/^(\?|g:)\s*/i.test(text)) {
             var forcedQuery = text.replace(/^(\?|g:)\s*/i, '').trim() || text;
             return {
                 kind: 'search',
-                subKind: 'google',
+                subKind: 'websearch',
                 query: forcedQuery,
-                url: buildGoogleSearchUrl(forcedQuery),
-                displayBadge: 'GOOGLE'
+                url: buildWebSearchRoute(forcedQuery),
+                googleUrl: buildGoogleSearchUrl(forcedQuery),
+                bingUrl: buildBingSearchUrl(forcedQuery),
+                displayBadge: 'TÌM WEB'
+            };
+        }
+
+        // 1b. Internal websearch:// route
+        if (isWebSearchRoute(text)) {
+            var wsQuery = extractWebSearchQuery(text);
+            return {
+                kind: 'search',
+                subKind: 'websearch',
+                query: wsQuery,
+                url: buildWebSearchRoute(wsQuery),
+                googleUrl: buildGoogleSearchUrl(wsQuery),
+                bingUrl: buildBingSearchUrl(wsQuery),
+                displayBadge: 'TÌM WEB'
             };
         }
 
@@ -679,17 +871,18 @@
         // 3. Explicit http://, https://, file://, hhkungfu:// URL without whitespace
         if (/^(https?|file|hhkungfu):\/\/\S+$/i.test(text)) {
             if (isGoogleSearchUrl(text)) {
-                var gUrl = text;
-                if (!/[?&]igu=1\b/i.test(gUrl)) {
-                    gUrl += (gUrl.indexOf('?') === -1 ? '?igu=1' : '&igu=1');
+                var extractedGq = extractGoogleSearchQuery(text);
+                if (extractedGq) {
+                    return {
+                        kind: 'search',
+                        subKind: 'websearch',
+                        query: extractedGq,
+                        url: buildWebSearchRoute(extractedGq),
+                        googleUrl: buildGoogleSearchUrl(extractedGq),
+                        bingUrl: buildBingSearchUrl(extractedGq),
+                        displayBadge: 'TÌM WEB'
+                    };
                 }
-                return {
-                    kind: 'url',
-                    subKind: 'google',
-                    url: gUrl,
-                    query: extractGoogleSearchQuery(gUrl),
-                    displayBadge: 'GOOGLE'
-                };
             }
             var isVid = /\.(mp4|m3u8|webm|ogg|mkv|mov)(\?|#|$)/i.test(text);
             return {
@@ -701,14 +894,16 @@
             };
         }
 
-        // 4. Any input containing whitespace cannot be a raw domain/URL -> Google Search
+        // 4. Any input containing whitespace cannot be a raw domain/URL -> Internet Web Search
         if (/\s/.test(text)) {
             return {
                 kind: 'search',
-                subKind: 'google',
+                subKind: 'websearch',
                 query: text,
-                url: buildGoogleSearchUrl(text),
-                displayBadge: 'GOOGLE'
+                url: buildWebSearchRoute(text),
+                googleUrl: buildGoogleSearchUrl(text),
+                bingUrl: buildBingSearchUrl(text),
+                displayBadge: 'TÌM WEB'
             };
         }
 
@@ -750,13 +945,15 @@
             }
         }
 
-        // 7. Everything else (keywords, movie names, Vietnamese words, single words) -> Google Search
+        // 7. Everything else (keywords, movie names, Vietnamese words, single words) -> Internet Web Search
         return {
             kind: 'search',
-            subKind: 'google',
+            subKind: 'websearch',
             query: text,
-            url: buildGoogleSearchUrl(text),
-            displayBadge: 'GOOGLE'
+            url: buildWebSearchRoute(text),
+            googleUrl: buildGoogleSearchUrl(text),
+            bingUrl: buildBingSearchUrl(text),
+            displayBadge: 'TÌM WEB'
         };
     }
 
@@ -768,7 +965,7 @@
         if (!q) return '';
 
         var site = String(activeSiteUrl || '').trim();
-        if (!site || /^portal:\/\//i.test(site)) {
+        if (!site || /^portal:\/\//i.test(site) || isWebSearchRoute(site)) {
             if (/^portal:\/\/hhkungfu/i.test(site)) {
                 return 'portal://search-hhkungfu/' + encodeURIComponent(q);
             }
@@ -784,7 +981,7 @@
         var enc = encodeURIComponent(q);
 
         if (/(^|\.)google\.(com|com\.vn|[a-z]{2,3})$/i.test(host)) {
-            return buildGoogleSearchUrl(q);
+            return buildWebSearchRoute(q);
         }
         if (/(^|\.)hhkungfu\.[a-z]+$/i.test(host)) {
             return parsed.protocol + '//' + parsed.hostname + '/?s=' + enc;
@@ -811,8 +1008,8 @@
             return parsed.protocol + '//' + parsed.hostname + '/w/index.php?search=' + enc;
         }
 
-        // Scoped site search on Google (`site:<hostname> <keyword>`) as universal fallback
-        return buildGoogleSearchUrl('site:' + host + ' ' + q);
+        // Scoped site search via CAPTCHA-free Native TV Web Search (`site:<hostname> <keyword>`)
+        return buildWebSearchRoute('site:' + host + ' ' + q);
     }
 
     /* ==========================================================================
@@ -1188,10 +1385,17 @@
         fetchHHKungfuDetail: fetchHHKungfuDetail,
         resolvePlayableTarget: resolvePlayableTarget,
         classifyOmniboxInput: classifyOmniboxInput,
+        buildWebSearchRoute: buildWebSearchRoute,
+        isWebSearchRoute: isWebSearchRoute,
+        extractWebSearchQuery: extractWebSearchQuery,
         buildGoogleSearchUrl: buildGoogleSearchUrl,
+        buildBingSearchUrl: buildBingSearchUrl,
         isGoogleSearchUrl: isGoogleSearchUrl,
         extractGoogleSearchQuery: extractGoogleSearchQuery,
         buildInSiteSearchUrl: buildInSiteSearchUrl,
+        parseDuckDuckGoHtmlResults: parseDuckDuckGoHtmlResults,
+        parseBingHtmlResults: parseBingHtmlResults,
+        searchWebInternet: searchWebInternet,
         parseMovieIntent: parseMovieIntent,
         searchCatalog: searchCatalog,
         fetchPortalFeed: fetchPortalFeed,
