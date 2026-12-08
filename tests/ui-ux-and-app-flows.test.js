@@ -637,6 +637,38 @@ async function runAppEndToEndFlows() {
             stopPropagation: function () {}
         });
         assert.strictEqual(global.TVStorage.getWebsites().length, initialWebCount - 1, 'Delete key (46) must delete focused Home website card');
+
+        // 8. Built-in "Kho Phim" remains permanently accessible from Top Nav, Home, and Browser Toolbar even after clearing all websites & visiting external URL
+        mockNav.onLine = true;
+        simulateNetworkFailure = false;
+        global.TVStorage.clearAllWebsites();
+        assert.strictEqual(global.TVStorage.getWebsites().length, 0, 'All custom websites cleared');
+
+        // Navigate browser away to an external URL first
+        document.querySelector('#top-nav [data-nav="browser"]').click();
+        var urlInput = document.getElementById('browser-url-input');
+        urlInput.value = 'https://www.dailymotion.com';
+        document.getElementById('btn-browser-go').click();
+        await new Promise(function (r) { setTimeout(r, 30); });
+
+        // Clicking #btn-browser-portal-home in Browser Toolbar brings back Kho Phim immediately
+        var browserPortalHomeBtn = document.getElementById('btn-browser-portal-home');
+        assert.ok(browserPortalHomeBtn, '#btn-browser-portal-home must exist next to Reload');
+        browserPortalHomeBtn.click();
+        assert.strictEqual(document.getElementById('browser-portal-surface').classList.contains('is-hidden'), false, 'Kho Phim surface must be visible');
+        assert.strictEqual(document.getElementById('browser-iframe').classList.contains('is-hidden'), true, 'External iframe must hide when returning to Kho Phim');
+
+        // Even with 0 saved websites, #browser-quick-sites must still pin Kho Phim Mới (HLS) & Hoạt Hình 3D
+        var pinnedChips = document.querySelectorAll('#browser-quick-sites .chip-btn');
+        assert.strictEqual(pinnedChips.length, 2, 'Built-in Kho Phim HLS and Hoạt Hình 3D shortcuts must remain permanently pinned');
+
+        // Clicking #btn-nav-portal from Home opens Kho Phim directly and highlights #btn-nav-portal
+        document.querySelector('#top-nav [data-nav="home"]').click();
+        var navPortalBtn = document.getElementById('btn-nav-portal');
+        assert.ok(navPortalBtn, 'Top Nav must expose permanent #btn-nav-portal ("Kho Phim") button');
+        navPortalBtn.click();
+        assert.strictEqual(document.getElementById('view-browser').classList.contains('is-active'), true);
+        assert.strictEqual(navPortalBtn.classList.contains('is-portal-open'), true, '#btn-nav-portal must highlight with .is-portal-open');
     } finally {
         if (savedNavDesc) {
             Object.defineProperty(global, 'navigator', savedNavDesc);

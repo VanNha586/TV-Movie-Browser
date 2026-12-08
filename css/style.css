@@ -322,6 +322,51 @@ button:disabled,
     color: #FFFFFF;
 }
 
+.nav-pill-portal {
+    color: #FFE4E6;
+    background: rgba(225, 29, 72, 0.12);
+    border-color: rgba(244, 63, 94, 0.36);
+}
+
+.nav-pill-portal .nav-icon {
+    color: #FB7185;
+}
+
+.nav-pill-portal.is-portal-open {
+    background: rgba(225, 29, 72, 0.28);
+    border-color: #F43F5E;
+    color: #FFFFFF;
+}
+
+.btn-portal-home {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 10px 15px;
+    border-radius: var(--radius-md);
+    background: rgba(225, 29, 72, 0.18);
+    border: 1px solid rgba(244, 63, 94, 0.52);
+    color: #FFE4E6;
+    font-weight: 800;
+    font-size: 15px;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.btn-portal-home .btn-icon {
+    color: #FB7185;
+}
+
+.btn-portal-home.tv-focused {
+    background: var(--accent);
+    color: #FFFFFF;
+}
+
+.btn-portal-home.tv-focused .btn-icon {
+    color: #FFFFFF;
+}
+
 .header-meta {
     display: flex;
     align-items: center;
@@ -2947,7 +2992,8 @@ html.avplay-active .video-overlay {
         padding: 14px 76px 14px 26px;
         font-size: 28px;
     }
-    .btn-insite-action {
+    .btn-insite-action,
+    .btn-portal-home {
         padding: 16px 30px;
         font-size: 27px;
         gap: 14px;
@@ -3119,6 +3165,12 @@ html.avplay-active .video-overlay {
         font-size: 30px;
         padding: 24px 48px;
         bottom: 60px;
+    }
+}
+
+@media (max-width: 1520px) {
+    .remote-badge {
+        display: none;
     }
 }
 

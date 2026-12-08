@@ -375,6 +375,30 @@
     /* ==========================================================================
        4. NAVIGATION & VIEW ROUTER
        ========================================================================== */
+    function syncPortalNavHighlight() {
+        var navPortalBtn = document.getElementById('btn-nav-portal');
+        if (!navPortalBtn) return;
+        var isPortalActive = currentView === 'browser' && /^portal:\/\//i.test(currentBrowserContextUrl || '');
+        navPortalBtn.classList.toggle('is-portal-open', isPortalActive);
+    }
+
+    function openBuiltInPortal(portalRoute, focusPortalContent) {
+        var targetRoute = portalRoute || 'portal://phim-moi';
+        if (currentView !== 'browser') {
+            switchView('browser', false);
+        }
+        navigateBrowserTo(targetRoute, true);
+        syncPortalNavHighlight();
+        if (focusPortalContent) {
+            setTimeout(function () {
+                var portalSurface = document.getElementById('browser-portal-surface');
+                if (portalSurface) {
+                    window.TVRemote.focusFirst(portalSurface);
+                }
+            }, 35);
+        }
+    }
+
     function switchView(viewName, focusContent) {
         if (viewName !== 'home') {
             homeRecentRemoveMode = false;
@@ -382,7 +406,7 @@
             homeWebsiteRemoveMode = false;
         }
         currentView = viewName;
-        var navButtons = document.querySelectorAll('#top-nav .nav-pill');
+        var navButtons = document.querySelectorAll('#top-nav .nav-pill[data-nav]');
         for (var i = 0; i < navButtons.length; i++) {
             var isMatch = navButtons[i].getAttribute('data-nav') === viewName;
             navButtons[i].classList.toggle('is-active', isMatch);
@@ -398,6 +422,7 @@
         if (viewName === 'browser') {
             ensureBrowserInitialized();
         }
+        syncPortalNavHighlight();
 
         if (focusContent) {
             var viewEl = document.getElementById('view-' + viewName);
@@ -460,9 +485,13 @@
                                 '<span>Danh sách tập (' + featuredMovie.episodes.length + ')</span>' +
                             '</button>'
                         ) : '') +
+                        '<button type="button" id="btn-hero-portal" class="btn-ghost" data-focusable="true">' +
+                            '<span class="btn-icon">' + SVG_ICONS.flame + '</span>' +
+                            '<span>Mở Kho Phim Có Sẵn</span>' +
+                        '</button>' +
                         '<button type="button" id="btn-hero-browser" class="btn-ghost" data-focusable="true">' +
                             '<span class="btn-icon">' + SVG_ICONS.compass + '</span>' +
-                            '<span>Mở Trình duyệt phim</span>' +
+                            '<span>Trình duyệt Web</span>' +
                         '</button>' +
                     '</div>' +
                 '</div>' +
@@ -480,6 +509,9 @@
                     switchView('movies', true);
                 });
             }
+            document.getElementById('btn-hero-portal').addEventListener('click', function () {
+                openBuiltInPortal('portal://phim-moi', true);
+            });
             document.getElementById('btn-hero-browser').addEventListener('click', function () {
                 switchView('browser', true);
             });
@@ -488,18 +520,24 @@
                 '<div class="hero-content">' +
                     '<div class="hero-eyebrow">SAMSUNG TIZEN SMART TV</div>' +
                     '<h1 class="hero-title">Rạp phim cá nhân trên TV của bạn</h1>' +
-                    '<p class="hero-desc">Tự thêm website xem phim yêu thích, tạo danh sách tập phim thủ công, lưu tiến độ từng giây và tự động chuyển tập bằng Remote Samsung.</p>' +
+                    '<p class="hero-desc">Xem ngay Kho Phim HLS &amp; Hoạt Hình 3D có sẵn, tự thêm website yêu thích, lưu tiến độ từng giây và tự động chuyển tập bằng Remote Samsung.</p>' +
                     '<div class="hero-actions" data-focus-row="hero-cta">' +
                         '<button type="button" id="btn-hero-open-browser" class="btn-primary" data-focusable="true">' +
-                            '<span class="btn-icon">' + SVG_ICONS.compass + '</span><span>Mở Trình duyệt</span>' +
+                            '<span class="btn-icon">' + SVG_ICONS.flame + '</span><span>Mở Kho Phim Có Sẵn</span>' +
+                        '</button>' +
+                        '<button type="button" id="btn-hero-web-browser" class="btn-ghost" data-focusable="true">' +
+                            '<span class="btn-icon">' + SVG_ICONS.compass + '</span><span>Trình duyệt Web</span>' +
                         '</button>' +
                         '<button type="button" id="btn-hero-new-movie" class="btn-ghost" data-focusable="true">' +
-                            '<span class="btn-icon">' + SVG_ICONS.plus + '</span><span>Tạo bộ phim &amp; danh sách tập</span>' +
+                            '<span class="btn-icon">' + SVG_ICONS.plus + '</span><span>Tạo bộ phim &amp; tập</span>' +
                         '</button>' +
                     '</div>' +
                 '</div>';
 
             document.getElementById('btn-hero-open-browser').addEventListener('click', function () {
+                openBuiltInPortal('portal://phim-moi', true);
+            });
+            document.getElementById('btn-hero-web-browser').addEventListener('click', function () {
                 switchView('browser', true);
             });
             document.getElementById('btn-hero-new-movie').addEventListener('click', function () {
@@ -829,6 +867,7 @@
 
     function syncInSiteSearchContext(contextUrl) {
         currentBrowserContextUrl = contextUrl || 'portal://phim-moi';
+        syncPortalNavHighlight();
         var siteNameEl = document.getElementById('insite-site-name');
         var insiteInput = document.getElementById('browser-insite-input');
         var submitLabelEl = document.getElementById('btn-insite-submit-label');
@@ -1647,7 +1686,30 @@
         if (!wrap) return;
         wrap.innerHTML = '';
         var sites = window.TVStorage.getWebsites();
-        for (var i = 0; i < sites.length; i++) {
+
+        // Always pin built-in Kho Phim HLS & HHKungfu 3D shortcuts even if user deleted all custom websites
+        var builtInPins = [
+            { id: '__pin_portal_new__', name: 'Kho Phim Mới (HLS)', url: 'portal://phim-moi', icon: 'flame', color: '#E11D48' },
+            { id: '__pin_hhkungfu__', name: 'Hoạt Hình 3D (HHKungfu)', url: 'portal://hhkungfu', icon: 'star', color: '#F59E0B' }
+        ];
+        var combined = [];
+        var seenUrls = {};
+        for (var p = 0; p < builtInPins.length; p++) {
+            combined.push(builtInPins[p]);
+            seenUrls[builtInPins[p].url.toLowerCase()] = true;
+            if (builtInPins[p].url === 'portal://hhkungfu') {
+                seenUrls['https://hhkungfu.ee'] = true;
+            }
+        }
+        for (var s = 0; s < sites.length; s++) {
+            var normKey = String(sites[s].url || '').toLowerCase().replace(/\/+$/, '');
+            if (!seenUrls[normKey]) {
+                seenUrls[normKey] = true;
+                combined.push(sites[s]);
+            }
+        }
+
+        for (var i = 0; i < combined.length; i++) {
             (function (site) {
                 var chip = document.createElement('button');
                 chip.type = 'button';
@@ -1657,11 +1719,13 @@
                     '<span style="color:' + escHtml(site.color || '#F43F5E') + '">' + window.TVIcons.get(site.icon) + '</span>' +
                     '<span>' + escHtml(site.name) + '</span>';
                 chip.addEventListener('click', function () {
-                    window.TVStorage.touchWebsite(site.id);
+                    if (site.id && site.id.indexOf('__pin_') !== 0) {
+                        window.TVStorage.touchWebsite(site.id);
+                    }
                     navigateBrowserTo(site.url, true);
                 });
                 wrap.appendChild(chip);
-            })(sites[i]);
+            })(combined[i]);
         }
     }
 
@@ -3429,7 +3493,18 @@
         }
 
         // Top nav pills
-        var navPills = document.querySelectorAll('#top-nav .nav-pill');
+        var navPortalBtn = document.getElementById('btn-nav-portal');
+        if (navPortalBtn) {
+            navPortalBtn.addEventListener('click', function () {
+                if (currentView === 'browser' && /^portal:\/\/phim-moi/i.test(currentBrowserContextUrl || '')) {
+                    var surfaceEl = document.getElementById('browser-portal-surface');
+                    if (surfaceEl) window.TVRemote.focusFirst(surfaceEl);
+                } else {
+                    openBuiltInPortal('portal://phim-moi', false);
+                }
+            });
+        }
+        var navPills = document.querySelectorAll('#top-nav .nav-pill[data-nav]');
         for (var i = 0; i < navPills.length; i++) {
             navPills[i].addEventListener('click', function (e) {
                 var targetView = e.currentTarget.getAttribute('data-nav');
@@ -3494,6 +3569,12 @@
                     window.TVStorage.clearAllMovies();
                     showToast('Đã xóa toàn bộ phim trong Tủ phim');
                 });
+            });
+        }
+        var homeOpenPortalBtn = document.getElementById('btn-home-open-portal');
+        if (homeOpenPortalBtn) {
+            homeOpenPortalBtn.addEventListener('click', function () {
+                openBuiltInPortal('portal://phim-moi', true);
             });
         }
         document.getElementById('btn-home-add-movie').addEventListener('click', function () {
@@ -3640,6 +3721,12 @@
             var cur = browserHistory[browserIndex] || urlInput.value;
             if (cur) navigateBrowserTo(cur, false);
         });
+        var browserPortalHomeBtn = document.getElementById('btn-browser-portal-home');
+        if (browserPortalHomeBtn) {
+            browserPortalHomeBtn.addEventListener('click', function () {
+                navigateBrowserTo('portal://phim-moi', true);
+            });
+        }
         document.getElementById('btn-browser-video-mode').addEventListener('click', function () {
             inspectIframeForHtml5Video();
             if (detectedVideoUrl) {
