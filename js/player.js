@@ -8,6 +8,12 @@
         avplay: 'Giải mã: AVPlay TV',
         web: 'Giải mã: Web HLS'
     };
+    var QUALITY_MODES = ['auto', '720p', '1080p'];
+    var QUALITY_LABELS = {
+        '720p': 'Chất lượng: 720p (Wi-Fi yếu)',
+        '1080p': 'Chất lượng: 1080p',
+        'auto': 'Chất lượng: Auto'
+    };
 
     var videoEl = null;
     var embedEl = null;
@@ -94,6 +100,40 @@
     function getEnginePref() {
         var s = window.TVStorage.getSettings();
         return ENGINE_LABELS[s.playerEngine] ? s.playerEngine : 'auto';
+    }
+
+    function getQualityPref() {
+        var s = window.TVStorage.getSettings();
+        return QUALITY_LABELS[s.videoQuality] ? s.videoQuality : 'auto';
+    }
+
+    function pickMaxHlsCapLevel(levels, qualityPref) {
+        if (!Array.isArray(levels) || levels.length <= 1 || qualityPref === 'auto') {
+            return -1;
+        }
+        var maxHeight = qualityPref === '720p' ? 720 : 1080;
+        var maxBitrate = qualityPref === '720p' ? 2600000 : 5500000;
+        var bestIdx = -1;
+        var bestScore = -1;
+        var lowestIdx = 0;
+        var lowestScore = Infinity;
+
+        for (var i = 0; i < levels.length; i++) {
+            var lv = levels[i] || {};
+            var h = lv.height || 0;
+            var br = lv.bitrate || 0;
+            var score = h > 0 ? (h * 10000000 + br) : br;
+            if (score > 0 && score < lowestScore) {
+                lowestScore = score;
+                lowestIdx = i;
+            }
+            var fits = h > 0 ? (h <= maxHeight) : (br > 0 && br <= maxBitrate);
+            if (fits && score > bestScore) {
+                bestScore = score;
+                bestIdx = i;
+            }
+        }
+        return bestIdx !== -1 ? bestIdx : lowestIdx;
     }
 
     function formatTime(sec) {
@@ -226,6 +266,12 @@
         setTimeout(function () {
             if (playbackToken === token && activeMode === 'embed') {
                 spinnerEl.classList.add('is-hidden');
+                var qPref = getQualityPref();
+                if (qPref === '720p') {
+                    sendEmbedCommand('setQuality', 720);
+                } else if (qPref === '1080p') {
+                    sendEmbedCommand('setQuality', 1080);
+                }
             }
         }, 1800);
     }
@@ -320,6 +366,8 @@
         var settings = window.TVStorage.getSettings();
         var ep = getCurrentEpisodeObj();
         var pref = getEnginePref();
+        var qPref = getQualityPref();
+        var activeStreamUrl = (session.resolvedTarget && session.resolvedTarget.url) || ep.url;
 
         document.getElementById('player-movie-title').textContent =
             session.movie ? session.movie.title : (session.directTitle || 'Trình phát Video');
@@ -327,8 +375,24 @@
 
         var modeTag = activeMode === 'avplay'
             ? 'Samsung AVPlay'
-            : (activeMode === 'embed' ? 'Embed 1080P/4K' : (isHlsUrl(ep.url) ? 'Web HLS' : 'HTML5 Video'));
+            : (activeMode === 'embed' ? 'Embed Player' : (isHlsUrl(activeStreamUrl) ? 'Web HLS' : 'HTML5 Video'));
+        if (qPref === '720p' || (session.resolvedTarget && session.resolvedTarget.qualityTag === '720p')) {
+            modeTag += ' • 720p Mượt';
+        } else if (qPref === '1080p') {
+            modeTag += ' • 1080p';
+        } else if (activeMode === 'embed') {
+            modeTag = 'Embed 1080P/4K';
+        }
         document.getElementById('player-stream-badge').textContent = modeTag;
+
+        var qualityBtn = document.getElementById('btn-player-quality');
+        var qualityBtnLabel = document.getElementById('player-quality-label');
+        if (qualityBtnLabel) {
+            qualityBtnLabel.textContent = QUALITY_LABELS[qPref];
+        }
+        if (qualityBtn) {
+            qualityBtn.classList.toggle('is-wifi-saver', qPref === '720p');
+        }
 
         var engineBtnLabel = document.getElementById('player-engine-label');
         if (engineBtnLabel) {
@@ -447,6 +511,21 @@
                 fit === 'cover' ? 'PLAYER_DISPLAY_MODE_FULL_SCREEN' : 'PLAYER_DISPLAY_MODE_LETTER_BOX'
             );
 
+            var qPref = getQualityPref();
+            if (qPref === '720p') {
+                try {
+                    window.webapis.avplay.setStreamingProperty('ADAPTIVE_INFO', 'BITRATES=0~2500000|STARTBITRATE=LOWEST');
+                } catch (e) {}
+                try {
+                    window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', 4);
+                    window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', 6);
+                } catch (e) {}
+            } else if (qPref === '1080p') {
+                try {
+                    window.webapis.avplay.setStreamingProperty('ADAPTIVE_INFO', 'BITRATES=0~5200000');
+                } catch (e) {}
+            }
+
             window.webapis.avplay.setListener({
                 onbufferingstart: function () {
                     if (playbackToken !== token) return;
@@ -501,7 +580,7 @@
                     spinnerEl.classList.add('is-hidden');
                     hideStreamError();
 
-                    if (!session.hasAppliedResume && session.resumeTargetSec > 5) {
+                    if (!session.hasAppliedResume && session.resumeTargetSec > 1) {
                         session.hasAppliedResume = true;
                         if (avDurationSec <= 0 || session.resumeTargetSec < avDurationSec - 4) {
                             window.webapis.avplay.seekTo(Math.floor(session.resumeTargetSec * 1000));
@@ -561,18 +640,38 @@
         var triedNativeM3u8 = false;
 
         if (isHlsUrl(url) && window.Hls && window.Hls.isSupported()) {
+            var qPref = getQualityPref();
             // CRITICAL ON SAMSUNG TIZEN WRT: enableWorker MUST be false (file:// origin blocks blob: workers!)
-            hlsInstance = new window.Hls({
+            var hlsConfig = {
                 enableWorker: false,
                 lowLatencyMode: false,
                 backBufferLength: 30,
-                maxBufferLength: 30
-            });
+                maxBufferLength: qPref === '720p' ? 45 : 30
+            };
+            if (qPref === '720p') {
+                hlsConfig.startLevel = 0;
+                hlsConfig.abrEwmaDefaultEstimate = 1400000;
+                hlsConfig.abrBandWidthFactor = 0.75;
+                hlsConfig.maxMaxBufferLength = 90;
+                hlsConfig.fragLoadingTimeOut = 28000;
+                hlsConfig.fragLoadingMaxRetry = 6;
+                hlsConfig.manifestLoadingMaxRetry = 4;
+            }
+            hlsInstance = new window.Hls(hlsConfig);
             hlsInstance.loadSource(url);
             hlsInstance.attachMedia(videoEl);
 
             hlsInstance.on(window.Hls.Events.MANIFEST_PARSED, function () {
                 if (playbackToken !== token) return;
+                if (hlsInstance && Array.isArray(hlsInstance.levels) && qPref !== 'auto') {
+                    var capLevel = pickMaxHlsCapLevel(hlsInstance.levels, qPref);
+                    if (capLevel >= 0) {
+                        hlsInstance.autoLevelCapping = capLevel;
+                        if (typeof hlsInstance.currentLevel === 'number' && hlsInstance.currentLevel > capLevel) {
+                            hlsInstance.nextLevel = capLevel;
+                        }
+                    }
+                }
                 var playPromise = videoEl.play();
                 if (playPromise && playPromise.catch) {
                     playPromise.catch(function () { syncControlsUI(); });
@@ -659,6 +758,7 @@
         showOsd();
 
         var pref = getEnginePref();
+        var qPref = getQualityPref();
         var avBtn = document.getElementById('btn-video-err-avplay');
         if (avBtn) {
             avBtn.style.display = canUseAvPlay() ? 'inline-flex' : 'none';
@@ -668,7 +768,8 @@
             ? window.TVResolver.resolvePlayableTarget(ep.url, {
                 movieTitle: session.movie ? session.movie.title : (session.directTitle || ''),
                 episodeName: ep.name || '',
-                episodeIndex: session.episodeIndex
+                episodeIndex: session.episodeIndex,
+                maxQuality: qPref
             })
             : Promise.resolve({ kind: 'video', url: ep.url });
 
@@ -880,6 +981,22 @@
         showOsd();
     }
 
+    function cycleVideoQuality() {
+        var cur = getQualityPref();
+        var next = QUALITY_MODES[(QUALITY_MODES.indexOf(cur) + 1) % QUALITY_MODES.length];
+        window.TVStorage.updateSettings({ videoQuality: next });
+        syncControlsUI();
+        var pos = getCurrentTimeSec();
+        if (next === '720p') {
+            showHud('Đã bật 720p Mượt (Chống giật khi Wi-Fi yếu)');
+        } else if (next === '1080p') {
+            showHud('Giới hạn chất lượng: 1080p Full HD');
+        } else {
+            showHud('Chất lượng: Tự động / 4K Gốc');
+        }
+        loadCurrentEpisode(pos);
+    }
+
     function cyclePlayerEngine() {
         if (activeMode === 'embed') {
             var ep = getCurrentEpisodeObj();
@@ -1080,7 +1197,7 @@
                 if (!isOpen || activeMode !== 'web') return;
                 spinnerEl.classList.add('is-hidden');
                 hideStreamError();
-                if (!session.hasAppliedResume && session.resumeTargetSec > 5) {
+                if (!session.hasAppliedResume && session.resumeTargetSec > 1) {
                     session.hasAppliedResume = true;
                     if (!isFinite(videoEl.duration) || session.resumeTargetSec < videoEl.duration - 4) {
                         videoEl.currentTime = session.resumeTargetSec;
@@ -1165,6 +1282,10 @@
             document.getElementById('btn-player-back').addEventListener('click', function () {
                 TVPlayer.close();
             });
+            var qualityBtn = document.getElementById('btn-player-quality');
+            if (qualityBtn) {
+                qualityBtn.addEventListener('click', cycleVideoQuality);
+            }
             var engineBtn = document.getElementById('btn-player-engine');
             if (engineBtn) {
                 engineBtn.addEventListener('click', cyclePlayerEngine);

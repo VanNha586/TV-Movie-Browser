@@ -2571,6 +2571,8 @@ html.avplay-active .video-overlay {
 .osd-top-right {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 10px;
 }
 
@@ -2585,6 +2587,13 @@ html.avplay-active .video-overlay {
     color: #FFFFFF;
     font-weight: 700;
     font-size: 15px;
+    white-space: nowrap;
+}
+
+.osd-pill-btn.is-wifi-saver {
+    background: rgba(16, 185, 129, 0.24);
+    border-color: rgba(16, 185, 129, 0.65);
+    color: #A7F3D0;
 }
 
 .osd-bottom-panel {

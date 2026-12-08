@@ -597,11 +597,13 @@ async function runResolverAndStorageTests() {
     var hhtmDetail = global.TVResolver.parseHhtmWatchHtml(mockHhtmWatchHtml, 'pham-nhan-tu-tien');
     assert.ok(hhtmDetail, 'parseHhtmWatchHtml must parse movie detail & servers');
     assert.strictEqual(hhtmDetail.name, 'Phàm Nhân Tu Tiên');
-    assert.strictEqual(hhtmDetail.servers.length, 3, 'Must expose Thuyết Minh 4K/1080P, Thuyết Minh HD (MP4), and Vietsub 4K/1080P');
+    assert.strictEqual(hhtmDetail.servers.length, 4, 'Must expose Thuyết Minh 4K/1080P, Thuyết Minh HD 720p, Vietsub 4K/1080P, and Vietsub HD 720p');
     assert.strictEqual(hhtmDetail.servers[0].episodes[0].name, 'Tập 1', 'Descending episodes must sort ascending for Auto-Next');
     assert.strictEqual(hhtmDetail.servers[0].episodes[2].name, 'Tập 203');
-    assert.strictEqual(global.TVResolver.pickBestServerIndex(hhtmDetail.servers, 'thuyet-minh'), 0);
-    assert.strictEqual(global.TVResolver.pickBestServerIndex(hhtmDetail.servers, 'vietsub'), 2);
+    assert.strictEqual(global.TVResolver.pickBestServerIndex(hhtmDetail.servers, 'thuyet-minh', 'auto'), 0);
+    assert.strictEqual(global.TVResolver.pickBestServerIndex(hhtmDetail.servers, 'thuyet-minh', '720p'), 1, '720p Wi-Fi Saver mode must auto-pick Thuyết Minh HD 720p server');
+    assert.strictEqual(global.TVResolver.pickBestServerIndex(hhtmDetail.servers, 'vietsub', 'auto'), 2);
+    assert.strictEqual(global.TVResolver.pickBestServerIndex(hhtmDetail.servers, 'vietsub', '720p'), 3, '720p Wi-Fi Saver mode must auto-pick Vietsub HD 720p server');
 
     mockFetchHandler = function (url) {
         if (url.indexOf('/health') !== -1) {
@@ -649,12 +651,42 @@ async function runResolverAndStorageTests() {
     var hhtmHdMp4Target = await global.TVResolver.resolvePlayableTarget(hhtmDetail.servers[1].episodes[2].url);
     assert.strictEqual(hhtmHdMp4Target.kind, 'video');
     assert.strictEqual(hhtmHdMp4Target.url, 'https://scontent-sin2-3.xx.fbcdn.net/o1/v/t2/pntt203.mp4?tag=720p');
+    assert.strictEqual(hhtmHdMp4Target.qualityTag, '720p');
+
+    // Test 12: Dynamic 720p Wi-Fi Saver override on already-saved q=4k HHTM & vip4kv2 HHKungfu library episodes!
+    var saved4kEpUri = hhtmDetail.servers[0].episodes[2].url; // has &q=4k
+    assert.ok(saved4kEpUri.indexOf('q=4k') !== -1);
+    var overridden720Target = await global.TVResolver.resolvePlayableTarget(saved4kEpUri, { maxQuality: '720p' });
+    assert.strictEqual(
+        overridden720Target.url,
+        'https://scontent-sin2-3.xx.fbcdn.net/o1/v/t2/pntt203.mp4?tag=720p',
+        'Passing maxQuality=720p must automatically override saved q=4k episode down to 1.6 Mbps 720p MP4 stream'
+    );
+
+    var capturedHhkAjaxUrl = '';
+    mockFetchHandler = function (url) {
+        if (url.indexOf('/health') !== -1) {
+            return Promise.resolve({ ok: true, status: 200, json: function () { return Promise.resolve({ status: 'ok' }); } });
+        }
+        if (url.indexOf('dox_ajax_player') !== -1) {
+            capturedHhkAjaxUrl = decodeURIComponent(url);
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                text: function () { return Promise.resolve('<video src="https://cdn.hhk.example/pro720.m3u8"></video>'); }
+            });
+        }
+        return Promise.reject(new Error('Unexpected fetch in HHKungfu 720p downgrade test: ' + url));
+    };
+    var downgradedHhkTarget = await global.TVResolver.resolvePlayableTarget(detail.servers[2].episodes[2].url, { maxQuality: '720p' });
+    assert.strictEqual(downgradedHhkTarget.kind, 'video');
+    assert.ok(capturedHhkAjaxUrl.indexOf('type=pro') !== -1, 'maxQuality=720p must downgrade heavy type=vip4kv2 HHKungfu stream to smooth type=pro');
 }
 
 (async function main() {
     await runProxyServiceTests();
     await runResolverAndStorageTests();
-    console.log('ALL 11 HYBRID PROXY + HHKUNGFU + HHTM 4K THUYẾT MINH TESTS PASSED!');
+    console.log('ALL 12 HYBRID PROXY + HHKUNGFU + HHTM 4K/720P WI-FI SAVER TESTS PASSED!');
 })().catch(function (err) {
     console.error('TEST FAILED:', err);
     process.exit(1);

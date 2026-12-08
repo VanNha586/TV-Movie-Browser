@@ -804,7 +804,7 @@
                 })
             });
             servers.push({
-                serverName: 'Thuyết Minh HD Mượt (MP4)',
+                serverName: 'Thuyết Minh HD 720p (Wi-Fi yếu)',
                 episodes: sortedTm.map(function (ep) {
                     return {
                         name: ep.name,
@@ -823,6 +823,16 @@
                         name: ep.name,
                         slug: ep.epSlug,
                         url: 'hhtm://play?url=' + encodeURIComponent(ep.href) + '&q=4k'
+                    };
+                })
+            });
+            servers.push({
+                serverName: 'Vietsub HD 720p (Wi-Fi yếu)',
+                episodes: sortedVs.map(function (ep) {
+                    return {
+                        name: ep.name,
+                        slug: ep.epSlug,
+                        url: 'hhtm://play?url=' + encodeURIComponent(ep.href) + '&q=hd'
                     };
                 })
             });
@@ -1026,10 +1036,11 @@
             var candidates = [];
             var seenUrl = {};
             for (var i = 0; i < order.length; i++) {
-                var u = linkMap[order[i]];
+                var k = order[i];
+                var u = linkMap[k];
                 if (u && !seenUrl[u]) {
                     seenUrl[u] = true;
-                    candidates.push(u);
+                    candidates.push({ key: k, url: u });
                 }
             }
 
@@ -1042,13 +1053,18 @@
                 if (idx >= candidates.length) {
                     return {
                         kind: 'embed',
-                        url: candidates[0],
-                        rawEmbedUrl: candidates[0]
+                        url: candidates[0].url,
+                        rawEmbedUrl: candidates[0].url
                     };
                 }
-                var cand = candidates[idx++];
-                return resolveSingleHhtmPlayerCandidate(cand).then(function (resolved) {
-                    if (resolved && resolved.url) return resolved;
+                var candObj = candidates[idx++];
+                return resolveSingleHhtmPlayerCandidate(candObj.url).then(function (resolved) {
+                    if (resolved && resolved.url) {
+                        if (candObj.key === '1' || /\.(mp4|webm)(\?|#|$)/i.test(resolved.rawStreamUrl || resolved.url)) {
+                            resolved.qualityTag = '720p';
+                        }
+                        return resolved;
+                    }
                     return tryNextCandidate();
                 });
             }
@@ -1162,7 +1178,7 @@
             }
             if (openIdx <= 0) break;
             var groupText = normalizeViFold(s.slice(openIdx + 1, s.length - 1));
-            if (/(vietsub|viet sub|thuyet minh|long tieng|song ngu|phu de|du phong|nguon c|hhkungfu|server|4k|\btm\b|\blt\b)/.test(groupText)) {
+            if (/(vietsub|viet sub|thuyet minh|long tieng|song ngu|phu de|du phong|nguon c|hhkungfu|server|4k|720p|wi fi|wifi|muot|mp4|\btm\b|\blt\b)/.test(groupText)) {
                 s = s.slice(0, openIdx).trim();
             } else {
                 break;
@@ -1215,6 +1231,10 @@
     function resolvePlayableTarget(rawUrl, playbackContext) {
         if (!rawUrl) return Promise.resolve(null);
         var cleanRaw = String(rawUrl).trim();
+        var maxQuality = (playbackContext && playbackContext.maxQuality) ||
+            ((window.TVStorage && typeof window.TVStorage.getSettings === 'function' && window.TVStorage.getSettings())
+                ? window.TVStorage.getSettings().videoQuality
+                : 'auto') || 'auto';
 
         if (/streamc\.xyz\//i.test(cleanRaw)) {
             return recoverLegacyStreamCTarget(cleanRaw, playbackContext);
@@ -1222,12 +1242,13 @@
 
         if (cleanRaw.indexOf('hhtm://play?') === 0) {
             var hhtmParams = parseQueryString(cleanRaw.slice('hhtm://play?'.length));
-            return resolveHhtmEpisodeToTarget(hhtmParams.url || '', hhtmParams.q || '4k');
+            var effectiveHhtmQ = (maxQuality === '720p') ? 'hd' : (hhtmParams.q || '4k');
+            return resolveHhtmEpisodeToTarget(hhtmParams.url || '', effectiveHhtmQ);
         }
 
         var directHhtmRoute = parseHhtmUrl(cleanRaw);
         if (directHhtmRoute && directHhtmRoute.type === 'movie' && directHhtmRoute.watchUrl) {
-            return resolveHhtmEpisodeToTarget(directHhtmRoute.watchUrl, '4k');
+            return resolveHhtmEpisodeToTarget(directHhtmRoute.watchUrl, maxQuality === '720p' ? 'hd' : '4k');
         }
 
         if (/^https?:\/\/[^\/]*streamrpt2\.site\//i.test(cleanRaw)) {
@@ -1282,6 +1303,9 @@
         var ep = params.ep || '';
         var sv = params.sv || '1';
         var type = params.type || 'pro';
+        if ((maxQuality === '720p' || maxQuality === '1080p') && (type === 'vip4kv2' || type === 'vip4k')) {
+            type = 'pro';
+        }
         var ref = params.ref || (HHKUNGFU_BASE + '/');
 
         var ajaxUrl = HHKUNGFU_BASE + '/player/player.php?action=dox_ajax_player' +
@@ -2438,18 +2462,58 @@
         });
     }
 
-    function pickBestServerIndex(servers, preferAudio) {
+    function is720pFriendlyServerName(name) {
+        var s = String(name || '').toLowerCase();
+        if (/\b4k\b/.test(s)) return false;
+        return /(720p|\bhd\b|mượt|muot|wi-fi|wifi)/.test(s);
+    }
+
+    function matchesRequestedAudio(serverName, preferAudio) {
+        var sName = String(serverName || '').toLowerCase();
+        if (preferAudio === 'thuyet-minh') {
+            return sName.indexOf('thuyết minh') !== -1 || sName.indexOf('thuyet minh') !== -1;
+        }
+        if (preferAudio === 'long-tieng') {
+            return sName.indexOf('lồng tiếng') !== -1 || sName.indexOf('long tieng') !== -1;
+        }
+        if (preferAudio === 'vietsub') {
+            return sName.indexOf('vietsub') !== -1;
+        }
+        return false;
+    }
+
+    function pickBestServerIndex(servers, preferAudio, preferQuality) {
         if (!servers || servers.length === 0) return 0;
+        var qMode = preferQuality ||
+            ((window.TVStorage && typeof window.TVStorage.getSettings === 'function' && window.TVStorage.getSettings())
+                ? window.TVStorage.getSettings().videoQuality
+                : 'auto') || 'auto';
+
+        if (qMode === '720p') {
+            if (preferAudio) {
+                for (var q1 = 0; q1 < servers.length; q1++) {
+                    if (matchesRequestedAudio(servers[q1].serverName, preferAudio) && is720pFriendlyServerName(servers[q1].serverName)) {
+                        return q1;
+                    }
+                }
+                for (var q2 = 0; q2 < servers.length; q2++) {
+                    if (matchesRequestedAudio(servers[q2].serverName, preferAudio)) {
+                        return q2;
+                    }
+                }
+            }
+            var defaultAudio = detectServerAudioKind(servers[0].serverName);
+            for (var q3 = 0; q3 < servers.length; q3++) {
+                if (detectServerAudioKind(servers[q3].serverName) === defaultAudio && is720pFriendlyServerName(servers[q3].serverName)) {
+                    return q3;
+                }
+            }
+            return 0;
+        }
+
         if (!preferAudio) return 0;
         for (var i = 0; i < servers.length; i++) {
-            var sName = servers[i].serverName.toLowerCase();
-            if (preferAudio === 'thuyet-minh' && (sName.indexOf('thuyết minh') !== -1 || sName.indexOf('thuyet minh') !== -1)) {
-                return i;
-            }
-            if (preferAudio === 'long-tieng' && (sName.indexOf('lồng tiếng') !== -1 || sName.indexOf('long tieng') !== -1)) {
-                return i;
-            }
-            if (preferAudio === 'vietsub' && sName.indexOf('vietsub') !== -1) {
+            if (matchesRequestedAudio(servers[i].serverName, preferAudio)) {
                 return i;
             }
         }

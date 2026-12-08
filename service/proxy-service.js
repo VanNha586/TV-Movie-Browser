@@ -535,6 +535,16 @@ function buildInjectedBridgeScript(targetUrl, proxyOrigin) {
                     'else if(jw&&jw.setVolume){jw.setVolume(d.value);}' +
                 '}else if(d.cmd==="setSpeed"&&typeof d.value==="number"){' +
                     'if(vid){vid.playbackRate=d.value;}' +
+                '}else if(d.cmd==="setQuality"&&typeof d.value==="number"){' +
+                    'if(jw&&jw.getQualityLevels&&jw.setCurrentQuality){' +
+                        'var qls=jw.getQualityLevels()||[];var pick=-1;var bestH=-1;var lowIdx=0;var lowH=99999;' +
+                        'for(var qi=0;qi<qls.length;qi++){' +
+                            'var qh=qls[qi].height||parseInt(qls[qi].label,10)||0;' +
+                            'if(qh>0&&qh<lowH){lowH=qh;lowIdx=qi;}' +
+                            'if(qh>0&&qh<=d.value&&qh>bestH){bestH=qh;pick=qi;}' +
+                        '}' +
+                        'if(qls.length>1){jw.setCurrentQuality(pick!==-1?pick:lowIdx);}' +
+                    '}' +
                 '}' +
             '}' +
         '});' +

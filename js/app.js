@@ -3761,6 +3761,11 @@
             ? ('CÓ BẢN MỚI v' + escHtml(otaLatest.version))
             : (otaSt.isOtaActive ? ('OTA v' + escHtml(otaSt.runningVersion)) : 'Kiểm tra &amp; Cập nhật');
 
+        var vq = (['720p', '1080p', 'auto'].indexOf(s.videoQuality) !== -1) ? s.videoQuality : 'auto';
+        var vqPillLabel = vq === '720p'
+            ? '720p Mượt (Wi-Fi yếu)'
+            : (vq === '1080p' ? '1080p Full HD' : 'Tự động / 4K');
+
         panel.innerHTML =
             '<h2 class="card-section-title">Cập nhật Hệ thống, Trình phát &amp; Tài khoản</h2>' +
             '<button type="button" id="set-ota-update" class="setting-item-btn" data-focusable="true">' +
@@ -3782,6 +3787,13 @@
                     '</div>' +
                 '</div>' +
                 '<span class="setting-value-pill' + (gSigned ? ' is-on' : '') + '">' + (gSigned ? 'ĐÃ KẾT NỐI' : 'Đăng nhập') + '</span>' +
+            '</button>' +
+            '<button type="button" id="set-video-quality" class="setting-item-btn" data-focusable="true">' +
+                '<div>' +
+                    '<div class="setting-label-main">Chất lượng Video &amp; Chế độ Wi-Fi yếu (Chống giật)</div>' +
+                    '<div class="setting-label-sub">Hạ về 720p Mượt (~1.6 Mbps, nhẹ hơn 5 lần so với 4K/1080p) giúp xem êm khi Wi-Fi yếu</div>' +
+                '</div>' +
+                '<span class="setting-value-pill' + (vq === '720p' ? ' is-on' : '') + '">' + vqPillLabel + '</span>' +
             '</button>' +
             '<button type="button" id="set-autonext" class="setting-item-btn" data-focusable="true">' +
                 '<div><div class="setting-label-main">Tự động chuyển tập (Auto Next)</div><div class="setting-label-sub">Tự chuyển sang tập kế tiếp khi hết video</div></div>' +
@@ -3821,6 +3833,19 @@
         });
         document.getElementById('set-google-account').addEventListener('click', function () {
             openGoogleAccountModal();
+        });
+        document.getElementById('set-video-quality').addEventListener('click', function () {
+            var qModes = ['auto', '720p', '1080p'];
+            var curQ = qModes.indexOf(s.videoQuality) !== -1 ? s.videoQuality : 'auto';
+            var nextQ = qModes[(qModes.indexOf(curQ) + 1) % qModes.length];
+            window.TVStorage.updateSettings({ videoQuality: nextQ });
+            if (nextQ === '720p') {
+                showToast('Đã bật 720p Mượt (Chế độ Wi-Fi yếu — giảm ~5 lần băng thông, chống giật lắc)');
+            } else if (nextQ === '1080p') {
+                showToast('Đã đặt chất lượng tối đa: 1080p Full HD');
+            } else {
+                showToast('Đã đặt chất lượng: Tự động / 4K Gốc');
+            }
         });
         document.getElementById('set-autonext').addEventListener('click', function () {
             window.TVStorage.updateSettings({ autoNext: !s.autoNext });

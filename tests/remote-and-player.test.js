@@ -389,6 +389,7 @@ async function runRemoteAndPlayerTests() {
     var osdEl = createNode('DIV', { id: 'video-osd', className: 'video-osd' });
     [
         'btn-player-back', 'player-movie-title', 'player-episode-badge', 'player-stream-badge',
+        'btn-player-quality', 'player-quality-label',
         'btn-player-engine', 'player-engine-label', 'btn-player-autonext', 'player-autonext-label',
         'btn-player-speed', 'player-speed-label', 'btn-player-fit', 'player-fit-label',
         'player-time-current', 'player-scrubber', 'player-buffered-bar', 'player-progress-bar', 'player-time-total',
@@ -433,6 +434,8 @@ async function runRemoteAndPlayerTests() {
             open: function (u) { avCalls.push({ fn: 'open', url: u }); avState = 'IDLE'; },
             setDisplayRect: function (x, y, w, h) { avCalls.push({ fn: 'setDisplayRect', rect: [x, y, w, h] }); },
             setDisplayMethod: function (m) { avCalls.push({ fn: 'setDisplayMethod', mode: m }); },
+            setStreamingProperty: function (prop, val) { avCalls.push({ fn: 'setStreamingProperty', prop: prop, val: val }); },
+            setBufferingParam: function (p1, p2, p3) { avCalls.push({ fn: 'setBufferingParam', args: [p1, p2, p3] }); },
             setListener: function (l) { avListener = l; },
             prepareAsync: function (ok) { avState = 'READY'; if (ok) ok(); },
             play: function () { avState = 'PLAYING'; avCalls.push({ fn: 'play' }); },
@@ -457,10 +460,15 @@ async function runRemoteAndPlayerTests() {
     require('../js/storage.js');
     require('../js/remote.js');
 
+    var lastResolverContexts = [];
     await global.TVStorage.init();
     global.TVResolver = {
-        resolvePlayableTarget: function (rawUrl) {
+        resolvePlayableTarget: function (rawUrl, ctx) {
+            lastResolverContexts.push({ url: rawUrl, ctx: ctx || null });
             if (rawUrl.indexOf('hhkungfu://') === 0) {
+                if (ctx && ctx.maxQuality === '720p') {
+                    return Promise.resolve({ kind: 'video', url: 'https://cdn.hhk.example/resolved-720p.mp4', qualityTag: '720p' });
+                }
                 return Promise.resolve({ kind: 'video', url: 'https://cdn.hhk.example/resolved-stream.m3u8' });
             }
             return Promise.resolve({ kind: 'video', url: rawUrl });
@@ -706,6 +714,85 @@ async function runRemoteAndPlayerTests() {
     var savedProg = global.TVStorage.getEpisodeProgress(hhkMovie.id, 'ep_hhk_1');
     assert.strictEqual(savedProg.percent, 100, 'Completed episode must be marked 100% so replay starts from beginning');
 
+    // TEST 7: 1-Click 720p Wi-Fi Saver toggle in OSD (#btn-player-quality) switches live stream to 720p, preserves exact timestamp, applies AVPlay ADAPTIVE_INFO bitrate cap & anti-stutter buffer, and caps Hls.js levels <= 720p
+    avCalls = [];
+    lastResolverContexts = [];
+    global.TVStorage.updateSettings({ videoQuality: 'auto', playerEngine: 'auto' }, true);
+    global.TVPlayer.openMovie(hhkMovie.id, 0, 0);
+    await new Promise(function (r) { setTimeout(r, 40); });
+
+    // Simulate playing up to 08:45 (525,000 ms)
+    if (avListener && avListener.oncurrentplaytime) {
+        avListener.oncurrentplaytime(525000);
+    }
+    assert.strictEqual(document.getElementById('player-quality-label').textContent, 'Chất lượng: Auto');
+
+    // 1 single click on #btn-player-quality must switch 'auto' -> '720p'
+    avCalls = [];
+    document.getElementById('btn-player-quality').click();
+    await new Promise(function (r) { setTimeout(r, 40); });
+
+    assert.strictEqual(global.TVStorage.getSettings().videoQuality, '720p', '1 click from Auto must immediately activate 720p Wi-Fi Saver');
+    assert.strictEqual(document.getElementById('player-quality-label').textContent, 'Chất lượng: 720p (Wi-Fi yếu)');
+    assert.strictEqual(document.getElementById('btn-player-quality').classList.contains('is-wifi-saver'), true, '720p mode must highlight quality pill with .is-wifi-saver');
+    assert.ok(document.getElementById('player-stream-badge').textContent.indexOf('720p Mượt') !== -1, 'Stream badge must indicate 720p Mượt');
+
+    var latestCtx = lastResolverContexts[lastResolverContexts.length - 1];
+    assert.ok(latestCtx && latestCtx.ctx && latestCtx.ctx.maxQuality === '720p', 'Player must pass maxQuality=720p to TVResolver.resolvePlayableTarget');
+
+    var open720Call = avCalls.find(function (c) { return c.fn === 'open'; });
+    assert.strictEqual(open720Call.url, 'https://cdn.hhk.example/resolved-720p.mp4', 'Player must switch live to resolved 720p stream');
+
+    var adaptiveCall = avCalls.find(function (c) { return c.fn === 'setStreamingProperty' && c.prop === 'ADAPTIVE_INFO'; });
+    assert.ok(adaptiveCall && adaptiveCall.val.indexOf('BITRATES=0~2500000') !== -1, 'AVPlay must cap adaptive bitrate to ~2.5 Mbps in 720p mode');
+
+    var bufferCalls = avCalls.filter(function (c) { return c.fn === 'setBufferingParam'; });
+    assert.strictEqual(bufferCalls.length, 2, 'AVPlay must configure anti-stutter play & resume buffer seconds in 720p mode');
+
+    var resumeAfterQualitySwitch = avCalls.find(function (c) { return c.fn === 'seekTo'; });
+    assert.ok(resumeAfterQualitySwitch && resumeAfterQualitySwitch.ms === 525000, 'Switching quality live must seek straight back to 525,000ms (08:45)');
+
+    // Also verify Web HLS engine 720p level capping & anti-stutter buffer config
+    var capturedHlsConfig = null;
+    var capturedHlsInst = null;
+    global.Hls = function (cfg) {
+        capturedHlsConfig = cfg;
+        this.levels = [
+            { height: 480, bitrate: 900000 },
+            { height: 720, bitrate: 1800000 },
+            { height: 1080, bitrate: 4200000 },
+            { height: 2160, bitrate: 9500000 }
+        ];
+        this.currentLevel = 3;
+        this.autoLevelCapping = -1;
+        this.nextLevel = -1;
+        this._handlers = {};
+        capturedHlsInst = this;
+    };
+    global.Hls.isSupported = function () { return true; };
+    global.Hls.Events = { MANIFEST_PARSED: 'hlsManifestParsed', ERROR: 'hlsError' };
+    global.Hls.ErrorTypes = { MEDIA_ERROR: 'mediaError', NETWORK_ERROR: 'networkError' };
+    global.Hls.prototype.loadSource = function () {};
+    global.Hls.prototype.attachMedia = function () {};
+    global.Hls.prototype.destroy = function () {};
+    global.Hls.prototype.on = function (ev, fn) { this._handlers[ev] = fn; };
+
+    global.TVStorage.updateSettings({ playerEngine: 'web', videoQuality: '720p' }, true);
+    global.TVPlayer.openDirectUrl('https://cdn.example.com/multi-variant.m3u8', 'Test HLS 720p Cap');
+    await new Promise(function (r) { setTimeout(r, 40); });
+
+    assert.ok(capturedHlsConfig, 'Hls.js must be instantiated in Web HLS mode');
+    assert.strictEqual(capturedHlsConfig.enableWorker, false, 'enableWorker must stay false on Tizen file://');
+    assert.strictEqual(capturedHlsConfig.maxBufferLength, 45, '720p Wi-Fi Saver must expand HLS buffer to 45s');
+    assert.strictEqual(capturedHlsConfig.startLevel, 0, '720p Wi-Fi Saver must start at lowest chunk for instant startup');
+
+    // Fire MANIFEST_PARSED and confirm autoLevelCapping locks onto level 1 (720p) and never allows 1080p/2160p!
+    capturedHlsInst._handlers.hlsManifestParsed();
+    assert.strictEqual(capturedHlsInst.autoLevelCapping, 1, 'Hls.js autoLevelCapping must lock to index 1 (720p) and block 1080p/4K');
+    assert.strictEqual(capturedHlsInst.nextLevel, 1, 'Hls.js must downgrade active level from 4K (3) to 720p (1)');
+
+    global.TVStorage.updateSettings({ videoQuality: 'auto', playerEngine: 'auto' }, true);
+    delete global.Hls;
     global.TVPlayer.close();
 }
 

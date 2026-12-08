@@ -1,20 +1,20 @@
 {
-  "version": "1.3.3",
-  "buildId": "1.3.3-10a69ebe",
-  "fingerprint": "10a69ebe",
-  "releasedAt": "2026-12-08T09:38:13.257Z",
-  "notes": "Phiên bản v1.3.3: Tích hợp kho Hoạt Hình Thuyết Minh 4K (hhtm.shop) — hỗ trợ nạp trọn bộ Phàm Nhân Tu Tiên (205 tập Thuyết Minh 4K HLS & HD MP4 + Vietsub) không quảng cáo",
+  "version": "1.3.4",
+  "buildId": "1.3.4-2a4fefe2",
+  "fingerprint": "2a4fefe2",
+  "releasedAt": "2026-12-08T10:02:03.936Z",
+  "notes": "Phiên bản v1.3.4: Thêm chế độ 720p Mượt (Chống giật khi Wi-Fi yếu, giảm ~5 lần băng thông) ngay trên màn hình xem phim & trong Cài đặt",
   "hasBundle": false,
   "fileHashes": {
-    "index.html": "da4eeea8",
-    "css/style.css": "6ced0025",
-    "js/ota.js": "114557d7",
-    "js/storage.js": "6fe68667",
+    "index.html": "ab70a335",
+    "css/style.css": "a4cf22ae",
+    "js/ota.js": "b510c5b0",
+    "js/storage.js": "77deb4e0",
     "js/remote.js": "05a17051",
-    "js/resolver.js": "39ebc4b8",
+    "js/resolver.js": "dcf7d9d9",
     "js/google-auth.js": "62ce98ff",
-    "js/player.js": "83fa093f",
-    "js/app.js": "8521f331",
-    "service/proxy-service.js": "c4429003"
+    "js/player.js": "7cbc0961",
+    "js/app.js": "101155d9",
+    "service/proxy-service.js": "4ad9b24e"
   }
 }

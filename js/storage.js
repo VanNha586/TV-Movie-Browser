@@ -88,7 +88,8 @@
                 autoResume: true,
                 videoFit: 'contain',
                 volume: 85,
-                playerEngine: 'auto'
+                playerEngine: 'auto',
+                videoQuality: 'auto'
             },
             browserState: {
                 lastUrl: 'portal://phim-moi',
@@ -431,10 +432,15 @@
             return w;
         });
 
+        var mergedSettings = Object.assign({}, base.settings, candidate.settings || {});
+        if (['720p', '1080p', 'auto'].indexOf(mergedSettings.videoQuality) === -1) {
+            mergedSettings.videoQuality = 'auto';
+        }
+
         return {
             version: 3,
             updatedAt: candidate.updatedAt || Date.now(),
-            settings: Object.assign({}, base.settings, candidate.settings || {}),
+            settings: mergedSettings,
             browserState: bState,
             websites: websites,
             movies: Array.isArray(candidate.movies) ? candidate.movies : base.movies,
