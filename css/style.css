@@ -108,6 +108,12 @@ svg {
     box-shadow: 0 0 0 2px #38BDF8, 0 0 0 6px rgba(56, 189, 248, 0.35) !important;
 }
 
+.tv-input::selection,
+.tv-textarea::selection {
+    background-color: var(--accent);
+    color: #FFFFFF;
+}
+
 /* ---------- APP SHELL & TOP HEADER ---------- */
 #app-shell {
     display: flex;

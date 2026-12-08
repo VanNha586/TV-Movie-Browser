@@ -62,6 +62,10 @@ excludes:
   - \.tproject
   - \.wgt
   - tizen_web_project.yaml
+  - AGENTS.md
+  - \.git/.*
+  - \.gitignore
+  - tests/*
   - webUnitTest/*
 
 # project dependencies

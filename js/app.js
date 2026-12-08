@@ -150,7 +150,17 @@
                 valueAtFocus = '';
             } else {
                 valueAtFocus = cur;
+                if (window.TVRemote && typeof window.TVRemote.selectAllInputText === 'function') {
+                    window.TVRemote.selectAllInputText(inputEl);
+                    setTimeout(function () {
+                        window.TVRemote.selectAllInputText(inputEl);
+                    }, 0);
+                }
             }
+        }
+
+        if (window.TVRemote && typeof window.TVRemote.bindSelectAllOnPointerAndFocus === 'function') {
+            window.TVRemote.bindSelectAllOnPointerAndFocus(inputEl);
         }
 
         function triggerSubmit(source) {
@@ -258,6 +268,12 @@
         }
 
         window.TVIcons.hydrate(bodyEl);
+        if (window.TVRemote && typeof window.TVRemote.bindSelectAllOnPointerAndFocus === 'function') {
+            var urlInputs = bodyEl.querySelectorAll('input[type="url"], input[type="search"]');
+            for (var u = 0; u < urlInputs.length; u++) {
+                window.TVRemote.bindSelectAllOnPointerAndFocus(urlInputs[u]);
+            }
+        }
         backdrop.classList.remove('is-hidden');
         modalOpen = true;
 

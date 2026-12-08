@@ -286,6 +286,57 @@
         return false;
     }
 
+    function selectAllInputText(el) {
+        if (!el || typeof el.value !== 'string' || el.value.length === 0) return false;
+        var len = el.value.length;
+        var selected = false;
+        if (typeof el.select === 'function') {
+            try {
+                el.select();
+                selected = true;
+            } catch (e) {}
+        }
+        if (typeof el.setSelectionRange === 'function') {
+            try {
+                el.setSelectionRange(0, len);
+                selected = true;
+            } catch (e) {}
+        }
+        return selected;
+    }
+
+    function bindSelectAllOnPointerAndFocus(el) {
+        if (!el || el._tvSelectAllBound) return;
+        el._tvSelectAllBound = true;
+        var shouldSelectOnMouseUp = false;
+
+        function onPointerStart() {
+            if (document.activeElement !== el) {
+                shouldSelectOnMouseUp = true;
+            }
+        }
+
+        el.addEventListener('mousedown', onPointerStart);
+        el.addEventListener('touchstart', onPointerStart, { passive: true });
+
+        el.addEventListener('focus', function () {
+            selectAllInputText(el);
+            setTimeout(function () {
+                selectAllInputText(el);
+            }, 0);
+        });
+
+        el.addEventListener('mouseup', function (e) {
+            if (shouldSelectOnMouseUp) {
+                shouldSelectOnMouseUp = false;
+                if (el.value && el.value.length > 0) {
+                    e.preventDefault();
+                    selectAllInputText(el);
+                }
+            }
+        });
+    }
+
     function activateCurrent() {
         if (!currentEl || !isVisible(currentEl)) {
             focusFirstInScope();
@@ -299,11 +350,11 @@
                 currentEl.dispatchEvent(customInit);
             } catch (e) {}
             currentEl.focus();
-            if (currentEl.tagName.toUpperCase() === 'INPUT' && typeof currentEl.setSelectionRange === 'function') {
-                try {
-                    var len = currentEl.value.length;
-                    currentEl.setSelectionRange(len, len);
-                } catch (e) {}
+            if (currentEl.tagName.toUpperCase() === 'INPUT' && currentEl.getAttribute('data-select-on-focus') !== 'false') {
+                selectAllInputText(currentEl);
+                setTimeout(function () {
+                    selectAllInputText(currentEl);
+                }, 0);
             }
             return;
         }
@@ -475,6 +526,8 @@
         setFocus: setFocus,
         focusFirst: focusFirstInScope,
         getCurrentFocus: function () { return currentEl; },
+        selectAllInputText: selectAllInputText,
+        bindSelectAllOnPointerAndFocus: bindSelectAllOnPointerAndFocus,
 
         pushScope: function (id, rootEl) {
             scopeStack = scopeStack.filter(function (s) { return s.id !== id; });
