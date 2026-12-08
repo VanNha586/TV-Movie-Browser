@@ -289,6 +289,22 @@ function buildInjectedBridgeScript(targetUrl, proxyOrigin) {
                     'try{actionEl.dispatchEvent(new MouseEvent(evName,{bubbles:true,cancelable:true,clientX:d.x,clientY:d.y}));}catch(err){}' +
                 '});' +
                 'if(actionEl.tagName==="VIDEO"){try{actionEl.paused?actionEl.play():actionEl.pause();}catch(err){}}' +
+            '}else if(d.type==="tv-insite-search"&&d.query){' +
+                'var qStr=String(d.query);' +
+                'var sInput=document.querySelector("form input[type=search],form input[name=s],form input[name=q],form input[name=keyword],form input[name=k],form input[name=search],form input[name=tu-khoa],input[type=search]");' +
+                'if(sInput){' +
+                    'var sForm=sInput.form||(sInput.closest?sInput.closest("form"):null);' +
+                    'if(sForm&&sInput.name){' +
+                        'var rawAct=sForm.getAttribute("action")||window.location.pathname||"/";' +
+                        'var absAct=toAbs(rawAct);' +
+                        'var sep=absAct.indexOf("?")===-1?"?":"&";' +
+                        'var targetSearchUrl=absAct+sep+encodeURIComponent(sInput.name)+"="+encodeURIComponent(qStr);' +
+                        'try{window.parent.postMessage({type:"tv-insite-search-handled",reqId:d.reqId,url:targetSearchUrl},"*");}catch(err){}' +
+                        'window.location.assign(wrapFrame(targetSearchUrl));' +
+                        'return;' +
+                    '}' +
+                '}' +
+                'try{window.parent.postMessage({type:"tv-insite-search-miss",reqId:d.reqId},"*");}catch(err){}' +
             '}else if(d.type==="tv-embed-cmd"){' +
                 'var vid=document.querySelector("video");' +
                 'var jw=(window.jwplayer&&typeof window.jwplayer==="function")?window.jwplayer():null;' +

@@ -150,17 +150,20 @@
                     </button>
 
                     <form id="browser-search-form" class="url-input-wrap" action="javascript:void(0);">
-                        <span class="url-prefix-icon" data-icon="globe" aria-hidden="true"></span>
+                        <span id="omnibox-mode-badge" class="omnibox-mode-badge is-neutral" aria-hidden="true">
+                            <span id="omnibox-mode-icon" data-icon="globe"></span>
+                            <span id="omnibox-mode-text">URL / GOOGLE</span>
+                        </span>
                         <input type="search" enterkeyhint="search" id="browser-url-input" class="tv-input url-input" data-focusable="true"
-                            placeholder="Gõ tên phim (ấn Xong tự tìm ngay) hoặc dán link web / .m3u8..." />
-                        <button type="button" id="btn-browser-clear-input" class="url-clear-btn" data-focusable="true" title="Xóa nhanh ô tìm kiếm" aria-label="Xóa chữ">
+                            placeholder="Nhập link web (https://..., tv360.vn) hoặc gõ từ khóa để Tìm Google..." />
+                        <button type="button" id="btn-browser-clear-input" class="url-clear-btn" data-focusable="true" title="Xóa nhanh thanh địa chỉ" aria-label="Xóa chữ">
                             <span data-icon="close"></span>
                         </button>
                     </form>
 
                     <button type="button" id="btn-browser-go" class="btn-primary btn-compact" data-focusable="true">
-                        <span class="btn-icon" data-icon="arrowRight" aria-hidden="true"></span>
-                        <span>Mở / Tìm</span>
+                        <span id="btn-browser-go-icon" class="btn-icon" data-icon="arrowRight" aria-hidden="true"></span>
+                        <span id="btn-browser-go-label">Truy cập</span>
                     </button>
                     <button type="button" id="btn-browser-external" class="btn-accent-outline btn-compact" data-focusable="true" title="Mở trực tiếp không dùng khung nhúng iframe để tránh lỗi Từ chối kết nối">
                         <span class="btn-icon" data-icon="tv" aria-hidden="true"></span>
@@ -204,6 +207,26 @@
                             <span>Lưu link vào Tập phim</span>
                         </button>
                     </div>
+                </div>
+
+                <!-- Dedicated Contextual In-Site Search Bar (Searches ONLY inside the website currently being viewed) -->
+                <div id="browser-insite-bar" class="browser-insite-bar" data-focus-row="browser-insite-row">
+                    <div id="insite-scope-badge" class="insite-scope-badge" title="Chỉ tìm kiếm nội dung bên trong trang đang mở">
+                        <span class="insite-scope-icon" data-icon="search" aria-hidden="true"></span>
+                        <span>Tìm trong trang:</span>
+                        <strong id="insite-site-name">Kho Phim HLS</strong>
+                    </div>
+                    <form id="browser-insite-form" class="insite-input-wrap" action="javascript:void(0);">
+                        <input type="search" enterkeyhint="search" id="browser-insite-input" class="tv-input insite-input" data-focusable="true"
+                            placeholder="Nhập từ khóa muốn tìm riêng trong Kho Phim HLS..." />
+                        <button type="button" id="btn-insite-clear" class="url-clear-btn insite-clear-btn" data-focusable="true" title="Xóa từ khóa tìm trong trang" aria-label="Xóa ô tìm trong trang">
+                            <span data-icon="close"></span>
+                        </button>
+                    </form>
+                    <button type="button" id="btn-insite-submit" class="btn-insite-action btn-compact" data-focusable="true">
+                        <span class="btn-icon" data-icon="search" aria-hidden="true"></span>
+                        <span id="btn-insite-submit-label">Tìm trong Kho Phim</span>
+                    </button>
                 </div>
 
                 <!-- Smart Anti-Block & Instant HLS Stream Match Banner -->

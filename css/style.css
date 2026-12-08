@@ -967,15 +967,52 @@ button:disabled,
     align-items: center;
 }
 
-.url-prefix-icon {
+.omnibox-mode-badge {
     position: absolute;
-    left: 14px;
-    color: var(--text-muted);
+    left: 7px;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 8px;
+    background: rgba(148, 163, 184, 0.16);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
     pointer-events: none;
+    z-index: 2;
+    white-space: nowrap;
+}
+
+.omnibox-mode-badge svg {
+    width: 14px;
+    height: 14px;
+}
+
+.omnibox-mode-badge.is-url {
+    background: rgba(16, 185, 129, 0.20);
+    border-color: rgba(16, 185, 129, 0.52);
+    color: #6EE7B7;
+}
+
+.omnibox-mode-badge.is-search {
+    background: rgba(56, 189, 248, 0.22);
+    border-color: rgba(56, 189, 248, 0.58);
+    color: #7DD3FC;
+}
+
+.omnibox-mode-badge.is-video {
+    background: rgba(225, 29, 72, 0.24);
+    border-color: rgba(244, 63, 94, 0.58);
+    color: #FFE4E6;
 }
 
 .url-input {
-    padding-left: 44px;
+    padding-left: 138px;
     padding-right: 44px;
     height: 46px;
 }
@@ -1062,6 +1099,85 @@ button:disabled,
     background: var(--accent-soft);
     color: #FFE4E6;
     border-color: rgba(244, 63, 94, 0.45);
+}
+
+/* Dedicated Contextual In-Site Search Bar */
+.browser-insite-bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px var(--safe-x);
+    background: linear-gradient(90deg, rgba(245, 158, 11, 0.13) 0%, rgba(11, 15, 29, 0.96) 46%, rgba(11, 15, 29, 0.96) 100%);
+    border-bottom: 1px solid rgba(245, 158, 11, 0.30);
+    flex-shrink: 0;
+}
+
+.insite-scope-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 14px;
+    border-radius: var(--radius-pill);
+    background: rgba(245, 158, 11, 0.18);
+    border: 1px solid rgba(245, 158, 11, 0.48);
+    color: #FDE68A;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.insite-scope-badge svg {
+    width: 15px;
+    height: 15px;
+    color: #FBBF24;
+}
+
+.insite-scope-badge strong {
+    color: #FFFFFF;
+    font-weight: 800;
+}
+
+.insite-input-wrap {
+    flex: 1;
+    position: relative;
+    display: flex;
+    align-items: center;
+    min-width: 200px;
+}
+
+.insite-input {
+    height: 40px;
+    padding: 8px 40px 8px 14px;
+    font-size: 15px;
+    background: rgba(16, 21, 40, 0.92);
+    border-color: rgba(245, 158, 11, 0.34);
+}
+
+.insite-clear-btn {
+    width: 30px;
+    height: 30px;
+}
+
+.btn-insite-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 9px 16px;
+    border-radius: var(--radius-md);
+    background: rgba(245, 158, 11, 0.18);
+    border: 1px solid rgba(245, 158, 11, 0.52);
+    color: #FEF3C7;
+    font-weight: 700;
+    font-size: 15px;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.btn-insite-action.tv-focused {
+    background: #D97706;
+    color: #FFFFFF;
 }
 
 .browser-stage {
@@ -2504,8 +2620,43 @@ html.avplay-active .video-overlay {
     }
     .url-input {
         height: 84px;
-        padding-left: 80px;
+        padding-left: 256px;
         padding-right: 80px;
+    }
+    .omnibox-mode-badge {
+        left: 14px;
+        height: 58px;
+        padding: 0 18px;
+        border-radius: 14px;
+        font-size: 21px;
+        gap: 10px;
+    }
+    .omnibox-mode-badge svg {
+        width: 26px;
+        height: 26px;
+    }
+    .browser-insite-bar {
+        padding: 14px var(--safe-x);
+        gap: 20px;
+    }
+    .insite-scope-badge {
+        padding: 12px 26px;
+        font-size: 24px;
+        gap: 12px;
+    }
+    .insite-scope-badge svg {
+        width: 28px;
+        height: 28px;
+    }
+    .insite-input {
+        height: 74px;
+        padding: 14px 76px 14px 26px;
+        font-size: 28px;
+    }
+    .btn-insite-action {
+        padding: 16px 30px;
+        font-size: 27px;
+        gap: 14px;
     }
     .url-clear-btn {
         width: 62px;

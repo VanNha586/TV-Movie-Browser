@@ -586,7 +586,237 @@
     }
 
     /* ==========================================================================
-       3. GENERAL INTENT PARSER & UNIFIED CATALOG SEARCH
+       3. SMART OMNIBOX (HTTP URL vs GOOGLE SEARCH) & IN-SITE SEARCH RESOLVER
+       ========================================================================== */
+    var KNOWN_WEB_TLDS = {
+        com: 1, vn: 1, net: 1, org: 1, tv: 1, ee: 1, my: 1, vip: 1, io: 1, me: 1,
+        co: 1, cc: 1, to: 1, la: 1, top: 1, xyz: 1, site: 1, online: 1, live: 1, pro: 1,
+        club: 1, info: 1, biz: 1, app: 1, dev: 1, ai: 1, gg: 1, icu: 1, fun: 1, click: 1,
+        link: 1, cam: 1, sbs: 1, cfd: 1, cyou: 1, lol: 1, shop: 1, store: 1, tech: 1,
+        cloud: 1, asia: 1, edu: 1, gov: 1, mil: 1, int: 1, mobi: 1, name: 1, tel: 1,
+        uk: 1, jp: 1, kr: 1, cn: 1, tw: 1, hk: 1, sg: 1, th: 1, id: 1, ph: 1,
+        us: 1, eu: 1, de: 1, fr: 1, ru: 1, in: 1, au: 1, ca: 1, br: 1, it: 1,
+        es: 1, nl: 1, pl: 1, ch: 1, se: 1, no: 1, fi: 1, dk: 1, cz: 1, at: 1,
+        be: 1, nz: 1, za: 1, mx: 1, ar: 1, cl: 1, pe: 1, ws: 1, fm: 1, am: 1,
+        stream: 1, video: 1, movie: 1, film: 1, media: 1, news: 1, today: 1, world: 1,
+        space: 1, digital: 1, network: 1, page: 1, blog: 1, wiki: 1, buzz: 1, uno: 1
+    };
+
+    function buildGoogleSearchUrl(query) {
+        var q = String(query || '').trim();
+        if (!q) return 'https://www.google.com/webhp?igu=1&hl=vi';
+        return 'https://www.google.com/search?igu=1&hl=vi&q=' + encodeURIComponent(q);
+    }
+
+    function isGoogleSearchUrl(rawUrl) {
+        if (!rawUrl) return false;
+        var u = parseUrlSafe(String(rawUrl).trim());
+        if (!u) return false;
+        return /(^|\.)google\.(com|com\.vn|[a-z]{2,3})$/i.test(u.hostname) &&
+            (/^\/(search|webhp)/i.test(u.pathname) || /[?&]igu=1\b/i.test(u.href));
+    }
+
+    function extractGoogleSearchQuery(rawUrl) {
+        if (!isGoogleSearchUrl(rawUrl)) return '';
+        var s = String(rawUrl);
+        var qIdx = s.indexOf('?');
+        if (qIdx === -1) return '';
+        var params = parseQueryString(s.slice(qIdx + 1));
+        return params.q || '';
+    }
+
+    function isValidIpv4Host(host) {
+        var m = String(host || '').match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+        if (!m) return false;
+        for (var i = 1; i <= 4; i++) {
+            var n = parseInt(m[i], 10);
+            if (n < 0 || n > 255) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Classifies user input on the top Browser Address Bar into:
+     *  - { kind: 'empty' }
+     *  - { kind: 'url', subKind: 'http'|'video'|'portal'|'google', url: '...', displayBadge: '...' }
+     *  - { kind: 'search', query: '...', url: 'https://www.google.com/search?igu=1&hl=vi&q=...', displayBadge: 'GOOGLE' }
+     */
+    function classifyOmniboxInput(rawInput) {
+        var text = String(rawInput || '').trim();
+        if (!text) {
+            return {
+                kind: 'empty',
+                subKind: 'empty',
+                url: '',
+                query: '',
+                displayBadge: 'URL / GOOGLE'
+            };
+        }
+
+        // 1. Explicit search prefix: `? keyword` or `g: keyword` forces Google Search even for domain-like strings
+        if (/^(\?|g:)\s*/i.test(text)) {
+            var forcedQuery = text.replace(/^(\?|g:)\s*/i, '').trim() || text;
+            return {
+                kind: 'search',
+                subKind: 'google',
+                query: forcedQuery,
+                url: buildGoogleSearchUrl(forcedQuery),
+                displayBadge: 'GOOGLE'
+            };
+        }
+
+        // 2. Internal portal:// route
+        if (/^portal:\/\/\S+$/i.test(text)) {
+            return {
+                kind: 'url',
+                subKind: 'portal',
+                url: text,
+                query: '',
+                displayBadge: 'KHO PHIM'
+            };
+        }
+
+        // 3. Explicit http://, https://, file://, hhkungfu:// URL without whitespace
+        if (/^(https?|file|hhkungfu):\/\/\S+$/i.test(text)) {
+            if (isGoogleSearchUrl(text)) {
+                var gUrl = text;
+                if (!/[?&]igu=1\b/i.test(gUrl)) {
+                    gUrl += (gUrl.indexOf('?') === -1 ? '?igu=1' : '&igu=1');
+                }
+                return {
+                    kind: 'url',
+                    subKind: 'google',
+                    url: gUrl,
+                    query: extractGoogleSearchQuery(gUrl),
+                    displayBadge: 'GOOGLE'
+                };
+            }
+            var isVid = /\.(mp4|m3u8|webm|ogg|mkv|mov)(\?|#|$)/i.test(text);
+            return {
+                kind: 'url',
+                subKind: isVid ? 'video' : 'http',
+                url: text,
+                query: '',
+                displayBadge: isVid ? 'VIDEO STREAM' : (/^https:\/\//i.test(text) ? 'HTTPS' : 'HTTP')
+            };
+        }
+
+        // 4. Any input containing whitespace cannot be a raw domain/URL -> Google Search
+        if (/\s/.test(text)) {
+            return {
+                kind: 'search',
+                subKind: 'google',
+                query: text,
+                url: buildGoogleSearchUrl(text),
+                displayBadge: 'GOOGLE'
+            };
+        }
+
+        // 5. Localhost or IPv4 address (e.g. localhost:8123, 192.168.1.10:8096/web) -> default http://
+        var hostPortPathMatch = text.match(/^([^\/:?#]+)(?::(\d{1,5}))?([\/?#].*)?$/);
+        if (hostPortPathMatch) {
+            var rawHost = hostPortPathMatch[1].toLowerCase();
+            var rawPort = hostPortPathMatch[2] || '';
+            var rawRest = hostPortPathMatch[3] || '';
+
+            if (rawHost === 'localhost' || isValidIpv4Host(rawHost)) {
+                var lanUrl = 'http://' + text;
+                var isLanVid = /\.(mp4|m3u8|webm|ogg|mkv|mov)(\?|#|$)/i.test(lanUrl);
+                return {
+                    kind: 'url',
+                    subKind: isLanVid ? 'video' : 'http',
+                    url: lanUrl,
+                    query: '',
+                    displayBadge: isLanVid ? 'VIDEO STREAM' : 'HTTP LAN'
+                };
+            }
+
+            // 6. Domain name without scheme (e.g. tv360.vn, www.youtube.com, hhkungfu.ee/phim, site.custom:8080/path)
+            if (/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,24}|xn--[a-z0-9]{2,24})$/i.test(rawHost)) {
+                var parts = rawHost.split('.');
+                var tld = parts[parts.length - 1];
+                var hasUrlStructure = /^www\./i.test(rawHost) || !!rawPort || !!rawRest || parts.length >= 3;
+                if (KNOWN_WEB_TLDS[tld] || hasUrlStructure) {
+                    var httpsUrl = 'https://' + text;
+                    var isDomainVid = /\.(mp4|m3u8|webm|ogg|mkv|mov)(\?|#|$)/i.test(httpsUrl);
+                    return {
+                        kind: 'url',
+                        subKind: isDomainVid ? 'video' : 'http',
+                        url: httpsUrl,
+                        query: '',
+                        displayBadge: isDomainVid ? 'VIDEO STREAM' : 'WEB URL'
+                    };
+                }
+            }
+        }
+
+        // 7. Everything else (keywords, movie names, Vietnamese words, single words) -> Google Search
+        return {
+            kind: 'search',
+            subKind: 'google',
+            query: text,
+            url: buildGoogleSearchUrl(text),
+            displayBadge: 'GOOGLE'
+        };
+    }
+
+    /**
+     * Builds a site-specific search target strictly scoped to the website currently being viewed.
+     */
+    function buildInSiteSearchUrl(activeSiteUrl, rawKeyword) {
+        var q = String(rawKeyword || '').trim();
+        if (!q) return '';
+
+        var site = String(activeSiteUrl || '').trim();
+        if (!site || /^portal:\/\//i.test(site)) {
+            if (/^portal:\/\/hhkungfu/i.test(site)) {
+                return 'portal://search-hhkungfu/' + encodeURIComponent(q);
+            }
+            return 'portal://search/' + encodeURIComponent(q);
+        }
+
+        var parsed = parseUrlSafe(/^https?:\/\//i.test(site) ? site : ('https://' + site));
+        if (!parsed || !parsed.hostname) {
+            return 'portal://search/' + encodeURIComponent(q);
+        }
+
+        var host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+        var enc = encodeURIComponent(q);
+
+        if (/(^|\.)google\.(com|com\.vn|[a-z]{2,3})$/i.test(host)) {
+            return buildGoogleSearchUrl(q);
+        }
+        if (/(^|\.)hhkungfu\.[a-z]+$/i.test(host)) {
+            return parsed.protocol + '//' + parsed.hostname + '/?s=' + enc;
+        }
+        if (/(^|\.)tv360\.vn$/i.test(host)) {
+            return 'https://tv360.vn/tim-kiem?q=' + enc;
+        }
+        if (/(^|\.)fptplay\.vn$/i.test(host)) {
+            return 'https://fptplay.vn/tim-kiem/' + enc;
+        }
+        if (/(^|\.)vieon\.vn$/i.test(host)) {
+            return 'https://vieon.vn/tim-kiem/?q=' + enc;
+        }
+        if (/(^|\.)(youtube\.com|youtu\.be)$/i.test(host)) {
+            return 'https://www.youtube.com/results?search_query=' + enc;
+        }
+        if (/(^|\.)dailymotion\.com$/i.test(host)) {
+            return 'https://www.dailymotion.com/search/' + enc + '/videos';
+        }
+        if (/(^|\.)vimeo\.com$/i.test(host)) {
+            return 'https://vimeo.com/search?q=' + enc;
+        }
+        if (/(^|\.)wikipedia\.org$/i.test(host)) {
+            return parsed.protocol + '//' + parsed.hostname + '/w/index.php?search=' + enc;
+        }
+
+        // Scoped site search on Google (`site:<hostname> <keyword>`) as universal fallback
+        return buildGoogleSearchUrl('site:' + host + ' ' + q);
+    }
+
+    /* ==========================================================================
+       4. GENERAL INTENT PARSER & UNIFIED CATALOG SEARCH
        ========================================================================== */
     function parseMovieIntent(rawInput) {
         var text = String(rawInput || '').trim();
@@ -758,6 +988,7 @@
 
     function isLikelyEmbeddableIframeUrl(url) {
         if (!url) return false;
+        if (isGoogleSearchUrl(url) && /[?&]igu=1\b/i.test(url)) return true;
         return /(\/embed\/|\/videoembed\/|player\.vimeo\.com|youtube\.com\/embed|dailymotion\.com\/embed)/i.test(url);
     }
 
@@ -956,6 +1187,11 @@
         fetchHHKungfuFeed: fetchHHKungfuFeed,
         fetchHHKungfuDetail: fetchHHKungfuDetail,
         resolvePlayableTarget: resolvePlayableTarget,
+        classifyOmniboxInput: classifyOmniboxInput,
+        buildGoogleSearchUrl: buildGoogleSearchUrl,
+        isGoogleSearchUrl: isGoogleSearchUrl,
+        extractGoogleSearchQuery: extractGoogleSearchQuery,
+        buildInSiteSearchUrl: buildInSiteSearchUrl,
         parseMovieIntent: parseMovieIntent,
         searchCatalog: searchCatalog,
         fetchPortalFeed: fetchPortalFeed,
