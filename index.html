@@ -162,6 +162,14 @@
                 <div class="browser-subbar" data-focus-row="browser-shortcuts">
                     <div id="browser-quick-sites" class="quick-chips"></div>
                     <div class="browser-scroll-controls">
+                        <button type="button" id="btn-browser-cursor-toggle" class="chip-btn" data-focusable="true" title="Bật con trỏ chuột ảo điều khiển bằng 4 phím mũi tên Remote trong trang web">
+                            <span data-icon="compass" aria-hidden="true"></span>
+                            <span id="browser-cursor-label">Chuột ảo TV: TẮT</span>
+                        </button>
+                        <button type="button" id="btn-browser-proxy-web" class="chip-btn" data-focusable="true" title="Mở giao diện gốc của trang web ngay trong khung qua Local Proxy">
+                            <span data-icon="globe" aria-hidden="true"></span>
+                            <span>Web Gốc (Proxy)</span>
+                        </button>
                         <button type="button" id="btn-browser-scroll-up" class="chip-btn" data-focusable="true">
                             <span data-icon="chevronUp" aria-hidden="true"></span>
                             <span>Cuộn lên</span>
@@ -184,9 +192,13 @@
                 <!-- Smart Anti-Block & Instant HLS Stream Match Banner -->
                 <div id="browser-smart-banner" class="smart-resolve-banner is-hidden" data-focus-row="browser-smart"></div>
 
-                <div class="browser-stage">
+                <div class="browser-stage" id="browser-stage">
                     <div id="browser-portal-surface" class="browser-portal-surface tv-scroll-area"></div>
-                    <iframe id="browser-iframe" class="is-hidden" title="Khung trình duyệt phim" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>
+                    <iframe id="browser-iframe" class="is-hidden" title="Khung trình duyệt phim" referrerpolicy="no-referrer-when-downgrade" allowfullscreen allow="autoplay; fullscreen"></iframe>
+                    <div id="tv-virtual-cursor" class="tv-virtual-cursor is-hidden" aria-hidden="true">
+                        <span class="cursor-ring"></span>
+                        <span class="cursor-dot"></span>
+                    </div>
                     <div id="browser-fallback-tip" class="browser-status-strip">
                         <div class="status-strip-text">
                             <span class="status-icon" data-icon="info" aria-hidden="true"></span>
@@ -311,6 +323,7 @@
     <!-- FULLSCREEN VIDEO PLAYER OVERLAY (VIDEO MODE) -->
     <div id="video-overlay" class="video-overlay is-hidden" role="dialog" aria-modal="true" aria-label="Trình phát video toàn màn hình">
         <video id="tv-video" playsinline preload="metadata"></video>
+        <iframe id="tv-embed-player" class="tv-embed-player is-hidden" title="Trình phát nhúng toàn màn hình" allowfullscreen allow="autoplay; fullscreen"></iframe>
 
         <div id="video-spinner" class="video-spinner is-hidden">
             <div class="spinner-ring"></div>

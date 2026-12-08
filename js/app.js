@@ -645,12 +645,115 @@
        ========================================================================== */
     var PORTAL_CATEGORIES = [
         { id: 'phim-moi', label: 'Phim Mới Cập Nhật' },
+        { id: 'hhkungfu', label: 'Hoạt Hình 3D (HHKungfu)' },
         { id: 'phim-bo', label: 'Phim Bộ' },
         { id: 'phim-le', label: 'Phim Lẻ' },
-        { id: 'hoat-hinh', label: 'Hoạt Hình' },
+        { id: 'hoat-hinh', label: 'Anime / Hoạt Hình' },
         { id: 'tv-shows', label: 'TV Shows' }
     ];
     var portalPageByCat = {};
+    var activeExternalWebUrl = '';
+    var virtualCursorActive = false;
+    var cursorX = 480;
+    var cursorY = 260;
+
+    function setVirtualCursorMode(enabled) {
+        var cursorEl = document.getElementById('tv-virtual-cursor');
+        var labelEl = document.getElementById('browser-cursor-label');
+        var toggleBtn = document.getElementById('btn-browser-cursor-toggle');
+        var iframe = document.getElementById('browser-iframe');
+        var isIframeShown = iframe && !iframe.classList.contains('is-hidden');
+
+        virtualCursorActive = !!(enabled && isIframeShown && currentView === 'browser');
+        if (labelEl) {
+            labelEl.textContent = 'Chuột ảo TV: ' + (virtualCursorActive ? 'BẬT' : 'TẮT');
+        }
+        if (toggleBtn) {
+            toggleBtn.classList.toggle('chip-highlight', virtualCursorActive);
+        }
+        if (!cursorEl) return;
+
+        if (virtualCursorActive) {
+            var stage = document.getElementById('browser-stage');
+            var rect = stage ? stage.getBoundingClientRect() : { width: 1280, height: 600 };
+            cursorX = Math.round(rect.width * 0.45);
+            cursorY = Math.round(rect.height * 0.42);
+            cursorEl.style.left = cursorX + 'px';
+            cursorEl.style.top = cursorY + 'px';
+            cursorEl.classList.remove('is-hidden');
+        } else {
+            cursorEl.classList.add('is-hidden');
+        }
+    }
+
+    function handleVirtualCursorKey(action) {
+        if (!virtualCursorActive || currentView !== 'browser') return false;
+        var stage = document.getElementById('browser-stage');
+        var iframe = document.getElementById('browser-iframe');
+        var cursorEl = document.getElementById('tv-virtual-cursor');
+        if (!stage || !iframe || iframe.classList.contains('is-hidden')) {
+            setVirtualCursorMode(false);
+            return false;
+        }
+
+        if (action === 'BACK') {
+            setVirtualCursorMode(false);
+            var toggleBtn = document.getElementById('btn-browser-cursor-toggle');
+            if (toggleBtn) window.TVRemote.setFocus(toggleBtn);
+            showToast('Đã tắt Chuột ảo TV (quay lại thanh công cụ)');
+            return true;
+        }
+
+        var rect = stage.getBoundingClientRect();
+        var step = 52;
+        var moved = false;
+
+        if (action === 'LEFT') {
+            cursorX = Math.max(16, cursorX - step);
+            moved = true;
+        } else if (action === 'RIGHT') {
+            cursorX = Math.min(rect.width - 16, cursorX + step);
+            moved = true;
+        } else if (action === 'UP') {
+            if (cursorY <= 56) {
+                try { iframe.contentWindow.postMessage({ type: 'tv-cursor-scroll', dy: -280 }, '*'); } catch (e) {}
+            } else {
+                cursorY = Math.max(20, cursorY - step);
+            }
+            moved = true;
+        } else if (action === 'DOWN') {
+            if (cursorY >= rect.height - 76) {
+                try { iframe.contentWindow.postMessage({ type: 'tv-cursor-scroll', dy: 280 }, '*'); } catch (e) {}
+            } else {
+                cursorY = Math.min(rect.height - 48, cursorY + step);
+            }
+            moved = true;
+        } else if (action === 'OK') {
+            var iRect = iframe.getBoundingClientRect();
+            var relX = Math.max(4, cursorX - (iRect.left - rect.left));
+            var relY = Math.max(4, cursorY - (iRect.top - rect.top));
+            try {
+                iframe.contentWindow.postMessage({ type: 'tv-cursor-click', x: relX, y: relY }, '*');
+            } catch (e) {}
+            return true;
+        }
+
+        if (moved && cursorEl) {
+            cursorEl.style.left = cursorX + 'px';
+            cursorEl.style.top = cursorY + 'px';
+            var fRect = iframe.getBoundingClientRect();
+            try {
+                iframe.contentWindow.postMessage({
+                    type: 'tv-cursor-move',
+                    x: Math.max(0, cursorX - (fRect.left - rect.left)),
+                    y: Math.max(0, cursorY - (fRect.top - rect.top))
+                }, '*');
+            } catch (e) {}
+            return true;
+        }
+
+        return false;
+    }
 
     function ensureBrowserInitialized() {
         var urlInput = document.getElementById('browser-url-input');
@@ -662,6 +765,7 @@
     }
 
     function showPortalSurface() {
+        setVirtualCursorMode(false);
         var surface = document.getElementById('browser-portal-surface');
         var iframe = document.getElementById('browser-iframe');
         var banner = document.getElementById('browser-smart-banner');
@@ -674,7 +778,7 @@
         return surface;
     }
 
-    function showIframeSurface(url) {
+    function showIframeSurface(url, enableCursor) {
         var surface = document.getElementById('browser-portal-surface');
         var iframe = document.getElementById('browser-iframe');
         if (surface) surface.classList.add('is-hidden');
@@ -682,6 +786,7 @@
             iframe.classList.remove('is-hidden');
             iframe.src = url;
         }
+        setVirtualCursorMode(!!enableCursor);
     }
 
     function renderPortalCategoryView(catId, pageNum, searchQuery) {
@@ -705,6 +810,7 @@
             '<div class="portal-cat-bar" data-focus-row="portal-cats">' +
                 '<div class="portal-cat-tabs">' + tabsHtml + '</div>' +
                 '<div style="display:flex;align-items:center;gap:8px;">' +
+                    (catId === 'hhkungfu' && !searchQuery ? '<button type="button" id="btn-portal-hhk-raw" class="btn-accent-outline btn-sm" data-focusable="true">Mở Web Gốc hhkungfu.ee (Proxy)</button>' : '') +
                     (!searchQuery && pg > 1 ? '<button type="button" id="btn-portal-prev" class="btn-ghost btn-sm" data-focusable="true">← Trang ' + (pg - 1) + '</button>' : '') +
                     (!searchQuery ? '<button type="button" id="btn-portal-next" class="btn-ghost btn-sm" data-focusable="true">Trang ' + (pg + 1) + ' →</button>' : '') +
                 '</div>' +
@@ -720,6 +826,13 @@
                 var nextCat = e.currentTarget.getAttribute('data-portal-cat');
                 portalPageByCat[nextCat] = 1;
                 navigateBrowserTo('portal://' + nextCat, true);
+            });
+        }
+
+        var hhkRawBtn = document.getElementById('btn-portal-hhk-raw');
+        if (hhkRawBtn) {
+            hhkRawBtn.addEventListener('click', function () {
+                navigateBrowserTo('https://hhkungfu.ee', true, 'proxy-web');
             });
         }
 
@@ -984,20 +1097,22 @@
         }
     }
 
-    function navigateBrowserTo(rawInput, pushHistory, forceIframe) {
+    function navigateBrowserTo(rawInput, pushHistory, forceMode) {
         var trimmed = String(rawInput || '').trim();
         if (!trimmed) {
             showToast('Vui lòng nhập tên phim hoặc địa chỉ URL');
             return;
         }
 
-        // 1. Built-in Cinema Portal routes (portal://phim-moi, portal://movie/<slug>, portal://search/<q>)
+        // 1. Built-in Cinema Portal routes (portal://phim-moi, portal://hhkungfu, portal://movie/<slug>, portal://search/<q>)
         if (/^portal:\/\//i.test(trimmed)) {
             var route = trimmed.replace(/^portal:\/\//i, '');
             var urlInputEl = document.getElementById('browser-url-input');
-            // Keep input box clean for search keywords instead of showing raw portal:// URIs
             if (route.indexOf('search/') === 0) {
                 urlInputEl.value = decodeURIComponent(route.slice(7));
+            } else if (route === 'hhkungfu') {
+                activeExternalWebUrl = 'https://hhkungfu.ee';
+                if (document.activeElement !== urlInputEl) urlInputEl.value = 'https://hhkungfu.ee';
             } else if (document.activeElement !== urlInputEl) {
                 urlInputEl.value = '';
             }
@@ -1010,7 +1125,7 @@
             if (route.indexOf('movie/') === 0) {
                 var slug = route.slice(6);
                 var s = showPortalSurface();
-                if (s) s.innerHTML = '<div class="empty-state-box">Đang tải thông tin phim &amp; danh sách tập HLS...</div>';
+                if (s) s.innerHTML = '<div class="empty-state-box">Đang tải thông tin phim &amp; danh sách tập...</div>';
                 window.TVResolver.fetchMovieDetail(slug).then(function (detail) {
                     if (detail) renderPortalMovieDetail(detail, null, '', '');
                     else renderPortalCategoryView('phim-moi', 1, null);
@@ -1039,6 +1154,7 @@
             return;
         }
 
+        activeExternalWebUrl = clean;
         document.getElementById('browser-url-input').value = clean;
 
         // 3. Direct HTML5 / HLS video stream URL (.mp4, .m3u8, .webm)
@@ -1059,34 +1175,84 @@
             browserIndex = browserHistory.length - 1;
         }
 
-        // 4. Explicit embed player URL or user requested forceIframe
-        if (forceIframe || (window.TVResolver && window.TVResolver.isLikelyEmbeddableIframeUrl(clean))) {
-            renderSmartAntiBlockBanner(clean, intent);
-            showIframeSurface(clean);
+        // 4. HHKungfu 3D Native TV Source Adapter (Hướng 1 — zero ads, full D-pad & 1080P/4K servers!)
+        if (forceMode !== 'proxy-web' && forceMode !== true && window.TVResolver && typeof window.TVResolver.parseHHKungfuUrl === 'function') {
+            var hhkRoute = window.TVResolver.parseHHKungfuUrl(clean);
+            if (hhkRoute) {
+                if (hhkRoute.type === 'home') {
+                    renderPortalCategoryView('hhkungfu', 1, null);
+                    return;
+                }
+                if (hhkRoute.type === 'movie' && hhkRoute.movieSlug) {
+                    var hhkSurface = showPortalSurface();
+                    if (hhkSurface) {
+                        hhkSurface.innerHTML = '<div class="empty-state-box">Đang tải trọn bộ tập phim <strong>HHKungfu 3D</strong>...</div>';
+                    }
+                    window.TVResolver.fetchHHKungfuDetail(hhkRoute.movieSlug).then(function (detail) {
+                        if (detail && detail.servers && detail.servers.length > 0) {
+                            renderPortalMovieDetail(detail, hhkRoute.episodeNumber, '', clean);
+                        } else {
+                            openUrlViaLocalProxyOrGateway(clean, intent);
+                        }
+                    });
+                    return;
+                }
+            }
+        }
+
+        // 5. Explicit forceMode === 'proxy-web' (Hướng 2 — open raw website directly inside app via Local Proxy + Virtual Cursor!)
+        if (forceMode === 'proxy-web') {
+            openUrlViaLocalProxyOrGateway(clean, intent);
             return;
         }
 
-        // 5. External movie URL or website (e.g. vn2e.my/xem/phim-..., tv360.vn, fptplay.vn)
-        // NEVER dump directly into <iframe> to avoid broken gray sad-face!
+        // 6. Explicit embed player URL or user requested raw unproxied iframe
+        if (forceMode === true || (window.TVResolver && window.TVResolver.isLikelyEmbeddableIframeUrl(clean))) {
+            renderSmartAntiBlockBanner(clean, intent);
+            showIframeSurface(clean, false);
+            return;
+        }
+
+        // 7. External movie URL with movie slug (e.g. vn2e.my/xem/phim-...) -> Try Native HLS/3D Match first, fallback to Local Proxy!
         if (intent && intent.keyword && intent.keyword.length >= 2 && window.TVResolver) {
             var surface = showPortalSurface();
             if (surface) {
-                surface.innerHTML = '<div class="empty-state-box">Đang phân tích link <strong>' + escHtml(getHostname(clean)) + '</strong> và lấy nguồn HLS trực tiếp cho "' + escHtml(intent.keyword) + '"...</div>';
+                surface.innerHTML = '<div class="empty-state-box">Đang phân tích link <strong>' + escHtml(getHostname(clean)) + '</strong>...</div>';
             }
-            window.TVResolver.searchCatalog(intent.keyword, 5).then(function (items) {
+            window.TVResolver.searchCatalog(intent.keyword, 6).then(function (items) {
                 if (!items || items.length === 0) return null;
                 return window.TVResolver.fetchMovieDetail(items[0].slug);
             }).then(function (detail) {
                 if (detail && detail.servers && detail.servers.length > 0) {
                     renderPortalMovieDetail(detail, intent.episodeNumber, intent.preferAudio, clean);
                 } else {
-                    renderExternalWebsiteGateway(clean);
+                    openUrlViaLocalProxyOrGateway(clean, intent);
                 }
             });
             return;
         }
 
-        renderExternalWebsiteGateway(clean);
+        // 8. General website homepage (any site!) -> Open directly inside app via Local Proxy + Virtual Cursor!
+        openUrlViaLocalProxyOrGateway(clean, intent);
+    }
+
+    function openUrlViaLocalProxyOrGateway(cleanUrl, intent) {
+        if (!window.TVResolver || typeof window.TVResolver.ensureProxyReady !== 'function') {
+            renderExternalWebsiteGateway(cleanUrl);
+            return;
+        }
+        window.TVResolver.ensureProxyReady(false).then(function (isProxyUp) {
+            if (isProxyUp) {
+                var proxied = window.TVResolver.getProxiedPageUrl(cleanUrl);
+                var banner = document.getElementById('browser-smart-banner');
+                if (banner) banner.classList.add('is-hidden');
+                document.getElementById('browser-status-msg').textContent =
+                    'Đang mở "' + getHostname(cleanUrl) + '" qua Local Proxy (đã gỡ X-Frame-Options) • Dùng 4 phím mũi tên di chuyển Chuột ảo TV, OK để bấm, Back để về thanh công cụ.';
+                showIframeSurface(proxied, true);
+            } else {
+                renderExternalWebsiteGateway(cleanUrl);
+            }
+        });
     }
 
     function renderSmartAntiBlockBanner(url, intent) {
@@ -2230,6 +2396,41 @@
             openSaveLinkToEpisodeModal(detectedVideoUrl || urlInput.value);
         });
 
+        var cursorToggleBtn = document.getElementById('btn-browser-cursor-toggle');
+        if (cursorToggleBtn) {
+            cursorToggleBtn.addEventListener('click', function () {
+                var iframe = document.getElementById('browser-iframe');
+                if (!iframe || iframe.classList.contains('is-hidden')) {
+                    showToast('Chuột ảo dùng khi đang mở trang ở chế độ Web Gốc (Proxy)');
+                    return;
+                }
+                setVirtualCursorMode(!virtualCursorActive);
+                showToast(virtualCursorActive ? 'Đã bật Chuột ảo TV (4 phím mũi tên để rê, OK để bấm, Back để thoát)' : 'Đã tắt Chuột ảo TV');
+            });
+        }
+
+        var proxyWebBtn = document.getElementById('btn-browser-proxy-web');
+        if (proxyWebBtn) {
+            proxyWebBtn.addEventListener('click', function () {
+                var target = urlInput.value.trim() || activeExternalWebUrl || 'https://hhkungfu.ee';
+                if (/^portal:\/\//i.test(target)) target = activeExternalWebUrl || 'https://hhkungfu.ee';
+                navigateBrowserTo(target, true, 'proxy-web');
+            });
+        }
+
+        window.addEventListener('message', function (ev) {
+            var d = ev && ev.data;
+            if (!d || !d.type) return;
+            if (d.type === 'tv-proxy-navigated' && d.url) {
+                activeExternalWebUrl = d.url;
+                urlInput.value = d.url;
+                window.TVStorage.saveBrowserUrl(d.url);
+            } else if (d.type === 'tv-proxy-video-found' && d.url) {
+                detectedVideoUrl = d.url;
+                document.getElementById('browser-video-btn-label').textContent = 'Phát Video Toàn Màn Hình';
+            }
+        });
+
         document.getElementById('btn-browser-scroll-up').addEventListener('click', function () {
             var surface = document.getElementById('browser-portal-surface');
             if (surface && !surface.classList.contains('is-hidden')) {
@@ -2302,6 +2503,11 @@
             }
         }, true);
 
+        if (window.TVResolver && typeof window.TVResolver.launchTizenBackgroundService === 'function') {
+            window.TVResolver.launchTizenBackgroundService();
+            window.TVResolver.ensureProxyReady(true);
+        }
+
         window.TVIcons.hydrate(document);
         updateClock();
         setInterval(updateClock, 15000);
@@ -2326,6 +2532,9 @@
                 }
                 if (window.TVPlayer.isOpen()) {
                     return window.TVPlayer.handleRemoteKey(action, currentEl);
+                }
+                if (virtualCursorActive && currentView === 'browser') {
+                    return handleVirtualCursorKey(action);
                 }
                 return false;
             },

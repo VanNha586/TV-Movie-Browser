@@ -37,7 +37,7 @@
         var m3Ep2 = 'ep_cosmos_2';
 
         return {
-            version: 2,
+            version: 3,
             updatedAt: now,
             settings: {
                 autoNext: true,
@@ -67,6 +67,17 @@
                     note: 'Duyệt & xem phim HD trực tiếp trong ứng dụng (Không bị chặn Iframe)',
                     createdAt: now - 86400000 * 6,
                     lastVisitedAt: now - 600000
+                },
+                {
+                    id: 'web_hhkungfu',
+                    name: 'HHKungfu Hoạt Hình 3D',
+                    url: 'https://hhkungfu.ee',
+                    icon: 'star',
+                    color: '#F59E0B',
+                    favorite: true,
+                    note: 'Tích hợp trực tiếp Hoạt Hình Kungfu 3D 1080P/4K & Proxy Web Gốc',
+                    createdAt: now - 86400000 * 5.5,
+                    lastVisitedAt: now - 900000
                 },
                 {
                     id: 'web_portal_series',
@@ -332,17 +343,23 @@
         var websites = Array.isArray(candidate.websites) ? candidate.websites : base.websites;
         var bState = Object.assign({}, base.browserState, candidate.browserState || {});
 
-        // Seamless migration from v1 -> v2 so existing localStorage switches default to built-in HLS Portal
+        // Seamless migration from v1/v2 -> v3 so existing localStorage adds HHKungfu 3D shortcut
         if (!candidate.version || candidate.version < 2) {
             bState.lastUrl = 'portal://phim-moi';
             var hasPortal = websites.some(function (w) { return w && /^portal:\/\//i.test(w.url); });
             if (!hasPortal) {
-                websites = [base.websites[0], base.websites[1]].concat(websites);
+                websites = [base.websites[0], base.websites[2]].concat(websites);
+            }
+        }
+        if (!candidate.version || candidate.version < 3) {
+            var hasHhk = websites.some(function (w) { return w && /hhkungfu/i.test(w.url); });
+            if (!hasHhk) {
+                websites.splice(1, 0, base.websites[1]);
             }
         }
 
         return {
-            version: 2,
+            version: 3,
             updatedAt: candidate.updatedAt || Date.now(),
             settings: Object.assign({}, base.settings, candidate.settings || {}),
             browserState: bState,

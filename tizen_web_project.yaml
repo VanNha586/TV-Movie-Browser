@@ -38,6 +38,7 @@ files:
   - js/remote.js
   - js/resolver.js
   - js/storage.js
+  - service/proxy-service.js
 
 # list of files to exclude based on the matched patterns
 excludes:
@@ -66,6 +67,7 @@ excludes:
   - \.git/.*
   - \.gitignore
   - tests/*
+  - start-pc-proxy.bat
   - webUnitTest/*
 
 # project dependencies

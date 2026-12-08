@@ -918,6 +918,37 @@ svg {
     min-height: 0;
 }
 
+.tv-virtual-cursor {
+    position: absolute;
+    width: 34px;
+    height: 34px;
+    margin-left: -17px;
+    margin-top: -17px;
+    pointer-events: none;
+    z-index: 45;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: left 55ms linear, top 55ms linear;
+}
+
+.tv-virtual-cursor .cursor-ring {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    border: 3px solid #FFFFFF;
+    box-shadow: 0 0 0 3px #E11D48, 0 6px 18px rgba(0, 0, 0, 0.75);
+    background: rgba(225, 29, 72, 0.22);
+}
+
+.tv-virtual-cursor .cursor-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #FFFFFF;
+    box-shadow: 0 0 6px #E11D48;
+}
+
 .browser-portal-surface {
     flex: 1;
     width: 100%;
@@ -1596,6 +1627,13 @@ html.avplay-active .video-overlay {
 
 #tv-video.fit-cover {
     object-fit: cover;
+}
+
+.tv-embed-player {
+    width: 100%;
+    height: 100%;
+    border: none;
+    background: #000000;
 }
 
 .video-osd {

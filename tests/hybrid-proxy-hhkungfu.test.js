@@ -1,0 +1,335 @@
+'use strict';
+
+var assert = require('assert');
+var http = require('http');
+var zlib = require('zlib');
+
+var proxyService = require('../service/proxy-service.js');
+
+/* ==========================================================================
+   Helper: Simple HTTP GET client returning { statusCode, headers, body }
+   ========================================================================== */
+function httpGet(url) {
+    return new Promise(function (resolve, reject) {
+        http.get(url, function (res) {
+            var chunks = [];
+            res.on('data', function (c) { chunks.push(c); });
+            res.on('end', function () {
+                resolve({
+                    statusCode: res.statusCode,
+                    headers: res.headers,
+                    body: Buffer.concat(chunks).toString('utf8')
+                });
+            });
+        }).on('error', reject);
+    });
+}
+
+/* ==========================================================================
+   PART 1: Unit & Live HTTP Integration Tests for service/proxy-service.js
+   ========================================================================== */
+async function runProxyServiceTests() {
+    // Test 1: Tizen Web Service lifecycle exports
+    assert.strictEqual(typeof proxyService.onStart, 'function', 'Must export Tizen onStart hook');
+    assert.strictEqual(typeof proxyService.onRequest, 'function', 'Must export Tizen onRequest hook');
+    assert.strictEqual(typeof proxyService.onStop, 'function', 'Must export Tizen onStop hook');
+    assert.strictEqual(typeof proxyService.onExit, 'function', 'Must export Tizen onExit hook');
+
+    // Test 2: stripFrameBlockingHeaders removes X-Frame-Options & CSP
+    var dirtyHeaders = {
+        'Content-Type': 'text/html; charset=UTF-8',
+        'X-Frame-Options': 'SAMEORIGIN',
+        'Content-Security-Policy': "frame-ancestors 'self'",
+        'Cross-Origin-Embedder-Policy': 'require-corp',
+        'Cross-Origin-Opener-Policy': 'same-origin',
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'Content-Encoding': 'gzip',
+        'Cache-Control': 'max-age=60'
+    };
+    var cleanHeaders = proxyService.stripFrameBlockingHeaders(dirtyHeaders);
+    assert.strictEqual(cleanHeaders['X-Frame-Options'], undefined, 'X-Frame-Options must be stripped');
+    assert.strictEqual(cleanHeaders['Content-Security-Policy'], undefined, 'CSP must be stripped');
+    assert.strictEqual(cleanHeaders['Cross-Origin-Opener-Policy'], undefined, 'COOP must be stripped');
+    assert.strictEqual(cleanHeaders['Content-Encoding'], undefined, 'Content-Encoding must be stripped after decompression');
+    assert.strictEqual(cleanHeaders['Content-Type'], 'text/html; charset=UTF-8', 'Content-Type must be preserved');
+    assert.strictEqual(cleanHeaders['Cache-Control'], 'max-age=60', 'Cache-Control must be preserved');
+
+    // Test 3: rewriteProxiedHtml injects <base>, bridge script, neutralizes top-frame busting, rewrites static iframes
+    var sampleHtml =
+        '<!DOCTYPE html><html><head><title>HHKungfu</title></head><body>' +
+        '<script>if (window.top !== window.self) { location.href = "about:blank"; }</script>' +
+        '<iframe class="player" src="https://streamfree.vip/embed/v/GWnjdMUj"></iframe>' +
+        '</body></html>';
+    var rewritten = proxyService.rewriteProxiedHtml(
+        sampleHtml,
+        'https://hhkungfu.ee/watch-thon-phe-tinh-khong/tap-253-sv1.html',
+        'http://127.0.0.1:8123'
+    );
+    assert.ok(
+        rewritten.indexOf('<base href="https://hhkungfu.ee/watch-thon-phe-tinh-khong/tap-253-sv1.html" />') !== -1,
+        'Must inject <base href> pointing to final target URL'
+    );
+    assert.ok(
+        rewritten.indexOf('data-tv-proxy-bridge="1"') !== -1,
+        'Must inject TV proxy bridge script for Virtual Cursor & XHR/fetch relay'
+    );
+    assert.strictEqual(
+        rewritten.indexOf('window.top !== window.self'),
+        -1,
+        'Must neutralize window.top !== window.self frame-buster'
+    );
+    assert.ok(
+        rewritten.indexOf('http://127.0.0.1:8123/proxy?url=https%3A%2F%2Fstreamfree.vip%2Fembed%2Fv%2FGWnjdMUj&referer=https%3A%2F%2Fhhkungfu.ee%2Fwatch-thon-phe-tinh-khong%2Ftap-253-sv1.html') !== -1,
+        'Must rewrite child <iframe src> through local proxy with Referer preserved'
+    );
+
+    // Test 4: Live HTTP Reverse Proxy against Gzipped X-Frame-Options Upstream & Referer-Protected Embed Upstream
+    var upstreamServer = http.createServer(function (req, res) {
+        if (req.url === '/blocked-page') {
+            var htmlPayload = '<html><head><title>Blocked Site</title></head><body><h1>Xin chao TV</h1></body></html>';
+            zlib.gzip(Buffer.from(htmlPayload, 'utf8'), function (err, compressed) {
+                res.writeHead(200, {
+                    'Content-Type': 'text/html; charset=utf-8',
+                    'Content-Encoding': 'gzip',
+                    'X-Frame-Options': 'DENY',
+                    'Content-Security-Policy': "frame-ancestors 'none'"
+                });
+                res.end(compressed);
+            });
+            return;
+        }
+        if (req.url === '/embed/v/GWnjdMUj') {
+            var ref = req.headers['referer'] || '';
+            if (ref !== 'https://hhkungfu.ee/') {
+                res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.end('Không được phép truy cập');
+                return;
+            }
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end('<html><head></head><body><video id="v" src="https://cdn.example.com/4k.m3u8"></video></body></html>');
+            return;
+        }
+        res.writeHead(404);
+        res.end('Not found');
+    });
+
+    await new Promise(function (resolve) { upstreamServer.listen(0, '127.0.0.1', resolve); });
+    var upstreamPort = upstreamServer.address().port;
+    var upstreamBase = 'http://127.0.0.1:' + upstreamPort;
+
+    var proxySrv = await new Promise(function (resolve, reject) {
+        proxyService.startProxyServer(0, function (err, srv) {
+            if (err) reject(err); else resolve(srv);
+        });
+    });
+    var proxyPort = proxySrv.address().port;
+    var proxyBase = 'http://127.0.0.1:' + proxyPort;
+
+    try {
+        // 4a. Health check
+        var healthRes = await httpGet(proxyBase + '/health');
+        assert.strictEqual(healthRes.statusCode, 200);
+        var healthJson = JSON.parse(healthRes.body);
+        assert.strictEqual(healthJson.status, 'ok');
+
+        // 4b. Gzipped X-Frame-Options page is decompressed, headers stripped, bridge injected
+        var proxiedPage = await httpGet(proxyBase + '/proxy?url=' + encodeURIComponent(upstreamBase + '/blocked-page'));
+        assert.strictEqual(proxiedPage.statusCode, 200);
+        assert.strictEqual(proxiedPage.headers['x-frame-options'], undefined, 'Live response must not contain X-Frame-Options');
+        assert.strictEqual(proxiedPage.headers['content-security-policy'], undefined, 'Live response must not contain CSP');
+        assert.ok(proxiedPage.body.indexOf('<h1>Xin chao TV</h1>') !== -1, 'Gzipped HTML body must be decoded properly');
+        assert.ok(proxiedPage.body.indexOf('data-tv-proxy-bridge="1"') !== -1, 'Live proxied HTML must include TV bridge');
+
+        // 4c. Referer-protected streamfree.vip simulation succeeds with 200 OK when referer param is supplied
+        var embedFail = await httpGet(upstreamBase + '/embed/v/GWnjdMUj');
+        assert.strictEqual(embedFail.statusCode, 403, 'Direct request without Referer must fail 403');
+
+        var embedOk = await httpGet(
+            proxyBase + '/proxy?url=' + encodeURIComponent(upstreamBase + '/embed/v/GWnjdMUj') +
+            '&referer=' + encodeURIComponent('https://hhkungfu.ee/')
+        );
+        assert.strictEqual(embedOk.statusCode, 200, 'Proxied request with Referer must succeed 200 OK');
+        assert.ok(embedOk.body.indexOf('<video id="v"') !== -1, 'Embed video markup must be returned');
+    } finally {
+        await new Promise(function (resolve) { proxyService.stopProxyServer(resolve); });
+        await new Promise(function (resolve) { upstreamServer.close(resolve); });
+    }
+}
+
+/* ==========================================================================
+   PART 2: Unit Tests for TVStorage v3 Migration & TVResolver HHKungfu Adapter
+   ========================================================================== */
+async function runResolverAndStorageTests() {
+    var storageMap = {};
+    // Pre-populate v2 state (without HHKungfu website) under LS_KEY to verify v2 -> v3 migration
+    storageMap['tv_movie_browser_state_v1'] = JSON.stringify({
+        version: 2,
+        websites: [
+            { id: 'site_custom', name: 'Web Của Tôi', url: 'https://myfilm.example', icon: 'film', color: '#E11D48' }
+        ],
+        movies: [],
+        history: [],
+        browserState: { lastUrl: 'portal://phim-moi', recentUrls: [] },
+        settings: { autoNext: true, saveHistory: true }
+    });
+
+    var launchedServiceInfo = null;
+    var mockFetchHandler = null;
+
+    global.window = global;
+    global.localStorage = {
+        getItem: function (k) { return Object.prototype.hasOwnProperty.call(storageMap, k) ? storageMap[k] : null; },
+        setItem: function (k, v) { storageMap[k] = String(v); }
+    };
+    global.indexedDB = null;
+    global.fetch = function (url, opts) {
+        if (mockFetchHandler) {
+            return mockFetchHandler(url, opts);
+        }
+        return Promise.reject(new Error('Unmocked fetch: ' + url));
+    };
+
+    // Simulate Apps2Samsung re-signed package ID (`Resigned99.TVMovieBrowser`)
+    global.tizen = {
+        ApplicationControl: function (op, uri) {
+            this.operation = op;
+            this.uri = uri || null;
+        },
+        application: {
+            getCurrentApplication: function () {
+                return { appInfo: { packageId: 'Resigned99' } };
+            },
+            launchAppControl: function (ctrl, appId, onSuccess) {
+                launchedServiceInfo = { operation: ctrl.operation, appId: appId };
+                if (onSuccess) onSuccess();
+            }
+        }
+    };
+
+    delete require.cache[require.resolve('../js/storage.js')];
+    delete require.cache[require.resolve('../js/resolver.js')];
+    require('../js/storage.js');
+    require('../js/resolver.js');
+
+    await global.TVStorage.init();
+
+    // Test 5: Storage v2 -> v3 migration preserves custom websites and injects HHKungfu Hoạt Hình 3D
+    var websites = global.TVStorage.getWebsites();
+    assert.strictEqual(global.TVStorage.getState().version, 3, 'State version must migrate to v3');
+    assert.ok(websites.some(function (w) { return w.url === 'https://myfilm.example'; }), 'Existing user website must be preserved');
+    assert.ok(websites.some(function (w) { return w.url === 'https://hhkungfu.ee'; }), 'HHKungfu website must be added during v3 migration');
+
+    // Test 6: Dynamic Tizen Background Service launcher supports re-signed package IDs
+    mockFetchHandler = function (url) {
+        if (url.indexOf('/health') !== -1) {
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                json: function () { return Promise.resolve({ status: 'ok' }); }
+            });
+        }
+        return Promise.reject(new Error('Unexpected URL: ' + url));
+    };
+    global.TVResolver.launchTizenBackgroundService();
+    assert.ok(launchedServiceInfo, 'Should invoke tizen.application.launchAppControl');
+    assert.strictEqual(launchedServiceInfo.operation, 'http://tizen.org/appcontrol/operation/service');
+    assert.strictEqual(launchedServiceInfo.appId, 'Resigned99.ProxyService', 'Must use dynamic packageId + .ProxyService');
+
+    var isProxyUp = await global.TVResolver.ensureProxyReady(true);
+    assert.strictEqual(isProxyUp, true, 'ensureProxyReady should report true when /health returns ok');
+
+    // Test 7: parseHHKungfuUrl handles homepage, movie detail, watch episode URL, and rejects external hosts
+    var parsedHome = global.TVResolver.parseHHKungfuUrl('https://hhkungfu.ee/');
+    assert.strictEqual(parsedHome.type, 'home');
+
+    var parsedBare = global.TVResolver.parseHHKungfuUrl('hhkungfu.ee/thon-phe-tinh-khong');
+    assert.strictEqual(parsedBare.type, 'movie');
+    assert.strictEqual(parsedBare.movieSlug, 'thon-phe-tinh-khong');
+    assert.strictEqual(parsedBare.episodeNumber, null);
+
+    var parsedWatch = global.TVResolver.parseHHKungfuUrl('https://hhkungfu.ee/watch-thon-phe-tinh-khong/tap-253-sv1.html');
+    assert.strictEqual(parsedWatch.type, 'movie');
+    assert.strictEqual(parsedWatch.movieSlug, 'thon-phe-tinh-khong');
+    assert.strictEqual(parsedWatch.episodeNumber, 253);
+
+    var parsedCategory = global.TVResolver.parseHHKungfuUrl('https://hhkungfu.ee/top-xem-nhieu');
+    assert.strictEqual(parsedCategory.type, 'home');
+
+    assert.strictEqual(global.TVResolver.parseHHKungfuUrl('https://tv360.vn/phim'), null);
+
+    // Test 8: parseHHKungfuMovieHtml parses Halim descending episode list into ascending chronological order across 4 servers
+    var mockMovieHtml =
+        '<html><head>' +
+        '<meta property="og:title" content="Thôn Phệ Tinh Không | HHKUNGFU" />' +
+        '<meta property="og:image" content="https://hhkungfu.ee/wp-content/uploads/tptk.jpg" />' +
+        '<meta property="og:description" content="La Phong bước lên con đường võ giả vũ trụ." />' +
+        '</head><body><ul id="listsv-1">' +
+        '<li><a data-post-id="836" data-ep="tap-253" data-sv="1" href="https://hhkungfu.ee/watch-thon-phe-tinh-khong/tap-253-sv1.html" title="Tập 253">253</a></li>' +
+        '<li><a data-post-id="836" data-ep="tap-2" data-sv="1" href="https://hhkungfu.ee/watch-thon-phe-tinh-khong/tap-2-sv1.html" title="Tập 2">2</a></li>' +
+        '<li><a data-post-id="836" data-ep="tap-1" data-sv="1" href="https://hhkungfu.ee/watch-thon-phe-tinh-khong/tap-1-sv1.html" title="Tập 1">1</a></li>' +
+        '</ul></body></html>';
+
+    var detail = global.TVResolver.parseHHKungfuMovieHtml(mockMovieHtml, 'thon-phe-tinh-khong');
+    assert.ok(detail, 'parseHHKungfuMovieHtml must return parsed detail object');
+    assert.strictEqual(detail.name, 'Thôn Phệ Tinh Không');
+    assert.strictEqual(detail.slug, 'hhkungfu:thon-phe-tinh-khong');
+    assert.strictEqual(detail.latestEpisodeNumber, 253);
+    assert.strictEqual(detail.servers.length, 4, 'Must create 4 HHKungfu servers (1080P V2/V1, 4K V2/V1)');
+    assert.strictEqual(detail.servers[0].episodes.length, 3);
+    assert.strictEqual(detail.servers[0].episodes[0].name, 'Tập 1', 'First episode must be Tập 1 (ascending order for Auto-Next)');
+    assert.strictEqual(detail.servers[0].episodes[1].name, 'Tập 2');
+    assert.strictEqual(detail.servers[0].episodes[2].name, 'Tập 253', 'Last episode must be Tập 253');
+    assert.ok(detail.servers[0].episodes[2].url.indexOf('hhkungfu://play?post_id=836&ep=tap-253&sv=1&type=pro') === 0);
+    assert.ok(detail.servers[2].episodes[2].url.indexOf('type=vip4kv2') !== -1, '4K server must pass type=vip4kv2');
+
+    // Test 9: importServerToLibrary selects latest episode by default for HHKungfu, or specific episode when requested
+    var importedLatest = global.TVResolver.importServerToLibrary(detail, 0, null);
+    assert.strictEqual(importedLatest.episodeIndex, 2, 'Default play on ongoing 3D series should select latest episode (Tập 253)');
+
+    var importedEp2 = global.TVResolver.importServerToLibrary(detail, 0, 2);
+    assert.strictEqual(importedEp2.episodeIndex, 1, 'Specific episode request (Tập 2) must select index 1');
+
+    // Test 10: resolvePlayableTarget resolves hhkungfu://play URI via player.php into Referer-proxied streamfree.vip embed
+    mockFetchHandler = function (url) {
+        if (url.indexOf('/health') !== -1) {
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                json: function () { return Promise.resolve({ status: 'ok' }); }
+            });
+        }
+        if (url.indexOf('/raw?url=') !== -1 && url.indexOf('dox_ajax_player') !== -1) {
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                text: function () {
+                    return Promise.resolve('<div class="embed-responsive"><iframe src="https://streamfree.vip/embed/v/GWnjdMUj" allowfullscreen></iframe></div>');
+                }
+            });
+        }
+        return Promise.reject(new Error('Unexpected fetch in resolvePlayableTarget: ' + url));
+    };
+
+    var resolvedEmbed = await global.TVResolver.resolvePlayableTarget(detail.servers[0].episodes[2].url);
+    assert.strictEqual(resolvedEmbed.kind, 'embed');
+    assert.strictEqual(resolvedEmbed.rawEmbedUrl, 'https://streamfree.vip/embed/v/GWnjdMUj');
+    assert.strictEqual(
+        resolvedEmbed.url,
+        'http://127.0.0.1:8123/proxy?url=https%3A%2F%2Fstreamfree.vip%2Fembed%2Fv%2FGWnjdMUj&referer=https%3A%2F%2Fhhkungfu.ee%2F',
+        'Resolved embed URL must route through local proxy with Referer=https://hhkungfu.ee/'
+    );
+
+    // Direct HLS URL passes straight through as video
+    var resolvedDirect = await global.TVResolver.resolvePlayableTarget('https://cdn.example.com/movie/index.m3u8');
+    assert.strictEqual(resolvedDirect.kind, 'video');
+    assert.strictEqual(resolvedDirect.url, 'https://cdn.example.com/movie/index.m3u8');
+}
+
+(async function main() {
+    await runProxyServiceTests();
+    await runResolverAndStorageTests();
+    console.log('ALL 10 HYBRID PROXY + HHKUNGFU 3D ADAPTER TESTS PASSED!');
+})().catch(function (err) {
+    console.error('TEST FAILED:', err);
+    process.exit(1);
+});

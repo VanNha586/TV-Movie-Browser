@@ -2,22 +2,418 @@
     'use strict';
 
     var API_BASE = 'https://phimapi.com';
+    var HHKUNGFU_BASE = 'https://hhkungfu.ee';
+    var LOCAL_PROXY_BASE = 'http://127.0.0.1:8123';
+
+    var proxyReady = false;
+    var proxyCheckPromise = null;
+    var lastProxyCheckTs = 0;
 
     function stripHtml(raw) {
         if (!raw) return '';
-        return String(raw).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+        return decodeHtmlEntities(String(raw).replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+    }
+
+    function decodeHtmlEntities(str) {
+        if (!str) return '';
+        return String(str)
+            .replace(/&#(\d+);/g, function (_, dec) { return String.fromCharCode(parseInt(dec, 10)); })
+            .replace(/&#x([0-9a-f]+);/gi, function (_, hex) { return String.fromCharCode(parseInt(hex, 16)); })
+            .replace(/&quot;/g, '"')
+            .replace(/&#039;|&apos;/g, "'")
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&amp;/g, '&');
+    }
+
+    /* ==========================================================================
+       1. TIZEN BACKGROUND PROXY SERVICE LAUNCHER & CLIENT (127.0.0.1:8123)
+       ========================================================================== */
+    function launchTizenBackgroundService() {
+        try {
+            if (window.tizen && window.tizen.application && window.tizen.ApplicationControl) {
+                var pkgId = window.tizen.application.getCurrentApplication().appInfo.packageId;
+                var serviceId = pkgId + '.ProxyService';
+                var ctrl = new window.tizen.ApplicationControl('http://tizen.org/appcontrol/operation/service');
+                window.tizen.application.launchAppControl(
+                    ctrl,
+                    serviceId,
+                    function () {
+                        console.log('[TVResolver] Tizen ProxyService started:', serviceId);
+                        lastProxyCheckTs = 0;
+                        ensureProxyReady(true);
+                    },
+                    function (err) {
+                        console.warn('[TVResolver] ProxyService launch warning:', err && err.message);
+                    }
+                );
+            }
+        } catch (e) {}
+    }
+
+    function fetchWithTimeout(url, options, timeoutMs) {
+        return new Promise(function (resolve, reject) {
+            var done = false;
+            var timer = setTimeout(function () {
+                if (!done) {
+                    done = true;
+                    reject(new Error('Timeout'));
+                }
+            }, timeoutMs || 8000);
+
+            fetch(url, options || {}).then(function (res) {
+                if (!done) {
+                    done = true;
+                    clearTimeout(timer);
+                    resolve(res);
+                }
+            }).catch(function (err) {
+                if (!done) {
+                    done = true;
+                    clearTimeout(timer);
+                    reject(err);
+                }
+            });
+        });
+    }
+
+    function ensureProxyReady(force) {
+        var now = Date.now();
+        if (!force && proxyReady && (now - lastProxyCheckTs) < 15000) {
+            return Promise.resolve(true);
+        }
+        if (!force && proxyCheckPromise) {
+            return proxyCheckPromise;
+        }
+        lastProxyCheckTs = now;
+        proxyCheckPromise = fetchWithTimeout(LOCAL_PROXY_BASE + '/health', {}, 1500)
+            .then(function (r) { return r.json(); })
+            .then(function (j) {
+                proxyReady = !!(j && j.status === 'ok');
+                proxyCheckPromise = null;
+                return proxyReady;
+            })
+            .catch(function () {
+                proxyReady = false;
+                proxyCheckPromise = null;
+                return false;
+            });
+        return proxyCheckPromise;
+    }
+
+    function getProxiedPageUrl(targetUrl, referer) {
+        var u = LOCAL_PROXY_BASE + '/proxy?url=' + encodeURIComponent(targetUrl);
+        if (referer) {
+            u += '&referer=' + encodeURIComponent(referer);
+        }
+        return u;
+    }
+
+    function getRawRelayUrl(targetUrl, referer) {
+        var u = LOCAL_PROXY_BASE + '/raw?url=' + encodeURIComponent(targetUrl);
+        if (referer) {
+            u += '&referer=' + encodeURIComponent(referer);
+        }
+        return u;
     }
 
     /**
-     * Extracts movie title keyword, episode number, and audio preference
-     * from either a movie website URL (e.g. https://www.vn2e.my/xem/phim-pho-son-hai-tap-21-thuyet-minh-4438)
-     * or a plain text query (e.g. "Phó Sơn Hải tập 21 thuyết minh").
+     * Fetches text/HTML/JSON across origins:
+     * Uses 127.0.0.1:8123/raw first (works on both PC and Tizen TV with custom Referer),
+     * and falls back to Tizen WRT privileged fetch() when running on real TV without proxy.
      */
+    function smartFetchText(targetUrl, referer) {
+        return ensureProxyReady(false).then(function (isUp) {
+            if (isUp) {
+                return fetchWithTimeout(getRawRelayUrl(targetUrl, referer), {}, 14000)
+                    .then(function (r) {
+                        if (!r.ok) throw new Error('HTTP ' + r.status);
+                        return r.text();
+                    });
+            }
+            return fetchWithTimeout(targetUrl, {}, 14000).then(function (r) {
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return r.text();
+            });
+        });
+    }
+
+    function smartFetchJson(targetUrl, referer) {
+        return smartFetchText(targetUrl, referer).then(function (txt) {
+            return JSON.parse(txt);
+        });
+    }
+
+    /* ==========================================================================
+       2. HHKUNGFU 3D SOURCE ADAPTER (hhkungfu.ee WordPress + Halim Player)
+       ========================================================================== */
+    function parseHHKungfuUrl(rawUrl) {
+        if (!rawUrl) return null;
+        var clean = String(rawUrl).trim();
+        if (!/^https?:\/\//i.test(clean) && /^hhkungfu\.[a-z]+/i.test(clean)) {
+            clean = 'https://' + clean;
+        }
+        var u;
+        try {
+            u = new URL(clean);
+        } catch (e) {
+            return null;
+        }
+        if (!/(^|\.)hhkungfu\.[a-z]+$/i.test(u.hostname)) {
+            return null;
+        }
+
+        var parts = u.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+        if (parts.length === 0) {
+            return { type: 'home', url: clean };
+        }
+
+        // Watch URL: /watch-thon-phe-tinh-khong/tap-253-sv1.html
+        if (parts[0].indexOf('watch-') === 0) {
+            var mSlug = parts[0].replace(/^watch-/, '');
+            var epNum = null;
+            if (parts[1]) {
+                var m = parts[1].match(/tap-0*(\d+)/i);
+                if (m) epNum = parseInt(m[1], 10);
+            }
+            return {
+                type: 'movie',
+                movieSlug: mSlug,
+                episodeNumber: epNum,
+                url: clean
+            };
+        }
+
+        // Category/listing pages -> open HHKungfu portal feed or proxied web
+        var nonMovieRoots = ['category', 'tag', 'page', 'moi-cap-nhat', 'top-xem-nhieu', 'hoan-thanh', 'lich-chieu', 'lich-su', 'bookmark', 'wp-json'];
+        if (nonMovieRoots.indexOf(parts[0].toLowerCase()) !== -1) {
+            return { type: 'home', url: clean };
+        }
+
+        return {
+            type: 'movie',
+            movieSlug: parts[0].replace(/\.(html|htm)$/i, ''),
+            episodeNumber: null,
+            url: clean
+        };
+    }
+
+    function extractWpFeaturedPoster(post) {
+        if (!post) return '';
+        try {
+            var media = post._embedded && post._embedded['wp:featuredmedia'];
+            if (Array.isArray(media) && media[0] && media[0].source_url) {
+                return media[0].source_url;
+            }
+        } catch (e) {}
+        if (post.yoast_head_json && Array.isArray(post.yoast_head_json.og_image) && post.yoast_head_json.og_image[0]) {
+            return post.yoast_head_json.og_image[0].url || '';
+        }
+        return '';
+    }
+
+    function fetchHHKungfuFeed(page, searchQuery) {
+        var pg = page && page > 0 ? page : 1;
+        var apiUrl = HHKUNGFU_BASE + '/wp-json/wp/v2/posts?per_page=18&page=' + pg + '&_embed=1';
+        if (searchQuery) {
+            apiUrl += '&search=' + encodeURIComponent(searchQuery);
+        }
+        return smartFetchJson(apiUrl, HHKUNGFU_BASE + '/')
+            .then(function (posts) {
+                if (!Array.isArray(posts)) return [];
+                return posts.map(function (p) {
+                    var poster = extractWpFeaturedPoster(p);
+                    return {
+                        name: stripHtml(p.title && p.title.rendered ? p.title.rendered : p.slug),
+                        originName: 'HHKungfu 3D',
+                        slug: 'hhkungfu:' + p.slug,
+                        year: p.date ? String(p.date).slice(0, 4) : '2025',
+                        episodeCurrent: 'Hoạt Hình 3D',
+                        lang: 'Vietsub • 1080P/4K',
+                        quality: '4K/FHD',
+                        poster: poster,
+                        verticalPoster: poster,
+                        source: 'hhkungfu'
+                    };
+                });
+            })
+            .catch(function () {
+                return [];
+            });
+    }
+
+    function parseHHKungfuMovieHtml(html, movieSlug) {
+        if (!html) return null;
+
+        var ogTitleMatch = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
+        var rawTitle = ogTitleMatch ? decodeHtmlEntities(ogTitleMatch[1]) : movieSlug;
+        var cleanTitle = rawTitle
+            .replace(/\s*\|\s*HHKUNGFU.*$/i, '')
+            .replace(/\s*-\s*Hoạt Hình.*$/i, '')
+            .trim() || movieSlug;
+
+        var ogImgMatch = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
+        var poster = ogImgMatch ? ogImgMatch[1] : '';
+
+        var ogDescMatch = html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i) ||
+            html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i);
+        var description = ogDescMatch ? stripHtml(ogDescMatch[1]) : 'Phim Hoạt Hình 3D Vietsub trên HHKungfu';
+
+        // Parse Halim episode items: <a data-post-id="836" data-ep="tap-253" data-sv="1" href="..." title="Tập 253">
+        var anchorRegex = /<a\b[^>]*data-post-id=["'](\d+)["'][^>]*>/gi;
+        var seenEp = {};
+        var rawEpisodes = [];
+        var match;
+
+        while ((match = anchorRegex.exec(html)) !== null) {
+            var tag = match[0];
+            var postId = match[1];
+            var epAttr = (tag.match(/data-ep=["']([^"']+)["']/i) || [])[1] || '';
+            var svAttr = (tag.match(/data-sv=["']([^"']+)["']/i) || [])[1] || '1';
+            var hrefAttr = (tag.match(/href=["']([^"']+)["']/i) || [])[1] || (HHKUNGFU_BASE + '/' + movieSlug);
+            var titleAttr = (tag.match(/title=["']([^"']+)["']/i) || [])[1] || '';
+
+            if (!epAttr) continue;
+            var key = svAttr + ':' + epAttr;
+            if (seenEp[key]) continue;
+            seenEp[key] = true;
+
+            var numMatch = (titleAttr || epAttr).match(/0*(\d+)/);
+            var orderNum = numMatch ? parseInt(numMatch[1], 10) : rawEpisodes.length + 1;
+            var epDisplayName = titleAttr ? decodeHtmlEntities(titleAttr).trim() : ('Tập ' + orderNum);
+
+            rawEpisodes.push({
+                postId: postId,
+                epSlug: epAttr,
+                sv: svAttr,
+                href: hrefAttr,
+                name: epDisplayName,
+                orderNum: orderNum
+            });
+        }
+
+        if (rawEpisodes.length === 0) {
+            return null;
+        }
+
+        // Sort ascending (Tập 1 -> Tập N) so Auto-Next and Next/Prev work chronologically
+        rawEpisodes.sort(function (a, b) {
+            return a.orderNum - b.orderNum;
+        });
+
+        var serverTypes = [
+            { code: 'pro', label: 'HHKungfu 1080P V2 (Mượt)' },
+            { code: 'tiktik', label: 'HHKungfu 1080P V1' },
+            { code: 'vip4kv2', label: 'HHKungfu 4K V2' },
+            { code: 'vip4k', label: 'HHKungfu 4K V1' }
+        ];
+
+        var servers = serverTypes.map(function (st) {
+            return {
+                serverName: st.label,
+                episodes: rawEpisodes.map(function (ep) {
+                    var uri = 'hhkungfu://play?post_id=' + encodeURIComponent(ep.postId) +
+                        '&ep=' + encodeURIComponent(ep.epSlug) +
+                        '&sv=' + encodeURIComponent(ep.sv) +
+                        '&type=' + encodeURIComponent(st.code) +
+                        '&ref=' + encodeURIComponent(ep.href);
+                    return {
+                        name: ep.name,
+                        slug: ep.epSlug,
+                        url: uri
+                    };
+                })
+            };
+        });
+
+        var latestEpName = rawEpisodes[rawEpisodes.length - 1].name;
+
+        return {
+            name: cleanTitle,
+            originName: 'HHKungfu 3D',
+            slug: 'hhkungfu:' + movieSlug,
+            year: '2025',
+            quality: '4K / 1080P',
+            lang: 'Vietsub',
+            episodeCurrent: 'Mới nhất: ' + latestEpName,
+            description: description,
+            poster: poster,
+            source: 'hhkungfu',
+            latestEpisodeNumber: rawEpisodes[rawEpisodes.length - 1].orderNum,
+            servers: servers
+        };
+    }
+
+    function fetchHHKungfuDetail(movieSlug) {
+        var cleanSlug = String(movieSlug || '').replace(/^hhkungfu:/i, '').replace(/^\/+|\/+$/g, '');
+        if (!cleanSlug) return Promise.resolve(null);
+        var pageUrl = HHKUNGFU_BASE + '/' + cleanSlug;
+        return smartFetchText(pageUrl, HHKUNGFU_BASE + '/')
+            .then(function (html) {
+                return parseHHKungfuMovieHtml(html, cleanSlug);
+            })
+            .catch(function () {
+                return null;
+            });
+    }
+
+    /**
+     * Resolves special adapter URIs (such as `hhkungfu://play?...`) into an actual
+     * playable video stream or Referer-proxied fullscreen embed URL at playback time.
+     */
+    function resolvePlayableTarget(rawUrl) {
+        if (!rawUrl) return Promise.resolve(null);
+        if (rawUrl.indexOf('hhkungfu://play?') !== 0) {
+            return Promise.resolve({
+                kind: 'video',
+                url: rawUrl
+            });
+        }
+
+        var queryStr = rawUrl.slice('hhkungfu://play?'.length);
+        var params = new URLSearchParams(queryStr);
+        var postId = params.get('post_id') || '';
+        var ep = params.get('ep') || '';
+        var sv = params.get('sv') || '1';
+        var type = params.get('type') || 'pro';
+        var ref = params.get('ref') || (HHKUNGFU_BASE + '/');
+
+        var ajaxUrl = HHKUNGFU_BASE + '/player/player.php?action=dox_ajax_player' +
+            '&post_id=' + encodeURIComponent(postId) +
+            '&chapter_st=' + encodeURIComponent(ep) +
+            '&type=' + encodeURIComponent(type) +
+            '&sv=' + encodeURIComponent(sv);
+
+        return smartFetchText(ajaxUrl, ref).then(function (snippet) {
+            var m3u8Match = snippet.match(/https?:\/\/[^"'\s>]+\.(m3u8|mp4)[^"'\s>]*/i);
+            if (m3u8Match) {
+                return { kind: 'video', url: m3u8Match[0] };
+            }
+            var iframeMatch = snippet.match(/<iframe[^>]+src=["']([^"']+)["']/i);
+            if (iframeMatch && iframeMatch[1]) {
+                var embedSrc = iframeMatch[1];
+                if (embedSrc.indexOf('//') === 0) embedSrc = 'https:' + embedSrc;
+                return ensureProxyReady(false).then(function (isUp) {
+                    return {
+                        kind: 'embed',
+                        url: isUp ? getProxiedPageUrl(embedSrc, HHKUNGFU_BASE + '/') : embedSrc,
+                        rawEmbedUrl: embedSrc,
+                        referer: HHKUNGFU_BASE + '/'
+                    };
+                });
+            }
+            throw new Error('Không tìm thấy nguồn phát cho tập này');
+        });
+    }
+
+    /* ==========================================================================
+       3. GENERAL INTENT PARSER & UNIFIED CATALOG SEARCH
+       ========================================================================== */
     function parseMovieIntent(rawInput) {
         var text = String(rawInput || '').trim();
         if (!text) return null;
 
-        var isUrl = /^https?:\/\//i.test(text) || /^[a-z0-9-]+\.[a-z]{2,}\//i.test(text);
+        var isUrl = /^https?:\/\//i.test(text) || /^[a-z0-9-]+\.[a-z]{2,}(\/|$)/i.test(text);
         var working = text;
         var hostname = '';
 
@@ -37,9 +433,8 @@
                         preferAudio: ''
                     };
                 }
-                // Pick the richest slug segment (usually last or second-to-last)
                 working = parts[parts.length - 1];
-                if (/^(tap|ep|episode|xem|watch)-?\d+$/i.test(working) && parts.length >= 2) {
+                if (/^(tap|ep|episode|xem|watch)-?\d+/i.test(working) && parts.length >= 2) {
                     working = parts[parts.length - 2] + '-' + working;
                 }
             } catch (e) {
@@ -51,7 +446,6 @@
             .replace(/\.(html|htm|php|aspx|jsp)$/i, '')
             .toLowerCase();
 
-        // Detect audio type
         var preferAudio = '';
         if (/thuyet[\s-]*minh|(?:^|-)tm\d*(?:-|$)/i.test(slug)) {
             preferAudio = 'thuyet-minh';
@@ -61,20 +455,18 @@
             preferAudio = 'vietsub';
         }
 
-        // Detect episode number (e.g. tap-21, tap 21, ep-05)
         var episodeNumber = null;
         var epMatch = slug.match(/(?:^|[\s-])(?:tap|ep|episode)[\s-]*0*(\d{1,4})(?:$|[\s-])/i);
         if (epMatch) {
             episodeNumber = parseInt(epMatch[1], 10);
         }
 
-        // Clean slug into pure movie title keyword
         var clean = slug;
         if (isUrl) {
             clean = clean
                 .replace(/^(xem-phim|xem|phim-bo|phim-le|phim|movie|watch)-+/i, '')
                 .replace(/-(tap|ep|episode)-\d+.*$/i, '')
-                .replace(/-(thuyet-minh|vietsub|long-tieng|tm\d*|full-hd|fhd|hd|cam).*$/i, '')
+                .replace(/-(thuyet-minh|vietsub|long-tieng|tm\d*|sv\d*|full-hd|fhd|hd|cam).*$/i, '')
                 .replace(/-\d{3,}$/, '')
                 .replace(/[-_]+/g, ' ')
                 .trim();
@@ -94,20 +486,6 @@
             episodeNumber: episodeNumber,
             preferAudio: preferAudio
         };
-    }
-
-    function searchCatalog(keyword, limit) {
-        var q = String(keyword || '').trim();
-        if (!q || q.length < 2) return Promise.resolve([]);
-        var url = API_BASE + '/v1/api/tim-kiem?keyword=' + encodeURIComponent(q) + '&limit=' + (limit || 18);
-        return fetch(url)
-            .then(function (r) { return r.json(); })
-            .then(function (json) {
-                return normalizeCatalogList(json);
-            })
-            .catch(function () {
-                return [];
-            });
     }
 
     function normalizeCatalogList(json) {
@@ -136,14 +514,39 @@
                 lang: it.lang || 'Vietsub',
                 quality: it.quality || 'FHD',
                 poster: thumb || poster,
-                verticalPoster: poster || thumb
+                verticalPoster: poster || thumb,
+                source: 'phimapi'
             };
+        });
+    }
+
+    function searchPhimApi(keyword, limit) {
+        var url = API_BASE + '/v1/api/tim-kiem?keyword=' + encodeURIComponent(keyword) + '&limit=' + (limit || 14);
+        return fetch(url)
+            .then(function (r) { return r.json(); })
+            .then(function (json) { return normalizeCatalogList(json); })
+            .catch(function () { return []; });
+    }
+
+    function searchCatalog(keyword, limit) {
+        var q = String(keyword || '').trim();
+        if (!q || q.length < 2) return Promise.resolve([]);
+        return Promise.all([
+            searchPhimApi(q, limit || 12),
+            fetchHHKungfuFeed(1, q)
+        ]).then(function (results) {
+            var listA = results[0] || [];
+            var listB = (results[1] || []).slice(0, 8);
+            return listB.concat(listA);
         });
     }
 
     function fetchPortalFeed(category, page) {
         var pg = page && page > 0 ? page : 1;
         var cat = category || 'phim-moi';
+        if (cat === 'hhkungfu') {
+            return fetchHHKungfuFeed(pg, '');
+        }
         var endpoint;
         if (cat === 'phim-moi') {
             endpoint = API_BASE + '/danh-sach/phim-moi-cap-nhat?page=' + pg;
@@ -167,6 +570,9 @@
 
     function fetchMovieDetail(slug) {
         if (!slug) return Promise.resolve(null);
+        if (String(slug).indexOf('hhkungfu:') === 0) {
+            return fetchHHKungfuDetail(slug);
+        }
         return fetch(API_BASE + '/phim/' + encodeURIComponent(slug))
             .then(function (r) { return r.json(); })
             .then(function (json) {
@@ -206,6 +612,7 @@
                     episodeCurrent: m.episode_current || '',
                     description: stripHtml(m.content || ''),
                     poster: m.thumb_url || m.poster_url || '',
+                    source: 'phimapi',
                     servers: cleanServers
                 };
             })
@@ -242,13 +649,9 @@
         }
         var fallback = episodeNumber - 1;
         if (fallback >= 0 && fallback < episodes.length) return fallback;
-        return 0;
+        return episodes.length - 1;
     }
 
-    /**
-     * Imports a resolved movie server into TVStorage (updating existing if already imported)
-     * and returns { movie, episodeIndex }.
-     */
     function importServerToLibrary(detail, serverIndex, targetEpisodeNumber) {
         if (!detail || !detail.servers || !detail.servers[serverIndex]) return null;
         var srv = detail.servers[serverIndex];
@@ -285,22 +688,20 @@
             episodes: mappedEpisodes
         });
 
-        var epIdx = findEpisodeIndexByNumber(mappedEpisodes, targetEpisodeNumber);
+        var epIdx = targetEpisodeNumber
+            ? findEpisodeIndexByNumber(mappedEpisodes, targetEpisodeNumber)
+            : (detail.source === 'hhkungfu' ? (mappedEpisodes.length - 1) : 0);
+
         return {
             movie: saved,
             episodeIndex: epIdx
         };
     }
 
-    /**
-     * Opens an external website WITHOUT using an <iframe>, completely avoiding
-     * X-Frame-Options: DENY / CSP frame-ancestors ("từ chối kết nối").
-     */
     function openWithoutIframe(url, mode) {
         var clean = window.TVStorage.normalizeUrl(url);
         if (!clean) return false;
 
-        // 1. Try Samsung Tizen Built-in Internet Browser via ApplicationControl
         if (mode === 'samsung-browser' || !mode) {
             try {
                 if (window.tizen && window.tizen.application && window.tizen.ApplicationControl) {
@@ -316,7 +717,6 @@
                         null,
                         function () { console.log('[TVResolver] Launched Samsung TV Browser'); },
                         function () {
-                            // Fallback to top-level navigation if browser appId differs
                             window.location.assign(clean);
                         }
                     );
@@ -325,13 +725,11 @@
             } catch (e) {}
         }
 
-        // 2. Top-level navigation on Tizen TV WebRuntime (window.top === window.self, no X-Frame-Options!)
         if (mode === 'top-window' && window.tizen) {
             window.location.assign(clean);
             return true;
         }
 
-        // 3. Desktop browser / Tizen Web Simulator: open real browser tab
         var win = window.open(clean, '_blank', 'noopener,noreferrer');
         if (!win) {
             window.location.assign(clean);
@@ -340,6 +738,18 @@
     }
 
     window.TVResolver = {
+        LOCAL_PROXY_BASE: LOCAL_PROXY_BASE,
+        launchTizenBackgroundService: launchTizenBackgroundService,
+        ensureProxyReady: ensureProxyReady,
+        isProxyReady: function () { return proxyReady; },
+        getProxiedPageUrl: getProxiedPageUrl,
+        getRawRelayUrl: getRawRelayUrl,
+        smartFetchText: smartFetchText,
+        parseHHKungfuUrl: parseHHKungfuUrl,
+        parseHHKungfuMovieHtml: parseHHKungfuMovieHtml,
+        fetchHHKungfuFeed: fetchHHKungfuFeed,
+        fetchHHKungfuDetail: fetchHHKungfuDetail,
+        resolvePlayableTarget: resolvePlayableTarget,
         parseMovieIntent: parseMovieIntent,
         searchCatalog: searchCatalog,
         fetchPortalFeed: fetchPortalFeed,

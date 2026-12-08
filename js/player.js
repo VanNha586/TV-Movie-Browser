@@ -10,6 +10,7 @@
     };
 
     var videoEl = null;
+    var embedEl = null;
     var overlayEl = null;
     var osdEl = null;
     var spinnerEl = null;
@@ -19,11 +20,14 @@
     var drawerEl = null;
 
     var hlsInstance = null;
-    var activeMode = 'web'; // 'web' | 'avplay'
+    var activeMode = 'web'; // 'web' | 'avplay' | 'embed'
     var playbackToken = 0;
     var avCurrentSec = 0;
     var avDurationSec = 0;
     var avPaused = false;
+    var embedCurrentSec = 0;
+    var embedDurationSec = 0;
+    var embedPaused = false;
 
     var isOpen = false;
     var isDrawerOpen = false;
@@ -75,15 +79,20 @@
 
     function getCurrentTimeSec() {
         if (activeMode === 'avplay') return avCurrentSec || 0;
+        if (activeMode === 'embed') return embedCurrentSec || 0;
         return (videoEl && videoEl.currentTime) ? videoEl.currentTime : 0;
     }
 
     function getDurationSec() {
         if (activeMode === 'avplay') return avDurationSec || 0;
+        if (activeMode === 'embed') return embedDurationSec || 0;
         return (videoEl && isFinite(videoEl.duration)) ? videoEl.duration : 0;
     }
 
     function isCurrentlyPaused() {
+        if (activeMode === 'embed') {
+            return embedPaused;
+        }
         if (activeMode === 'avplay') {
             if (canUseAvPlay()) {
                 try {
@@ -140,6 +149,46 @@
                 videoEl.load();
             } catch (e) {}
         }
+    }
+
+    function stopEmbedVideo() {
+        if (embedEl) {
+            embedEl.classList.add('is-hidden');
+            try { embedEl.src = 'about:blank'; } catch (e) {}
+        }
+        embedCurrentSec = 0;
+        embedDurationSec = 0;
+        embedPaused = false;
+    }
+
+    function sendEmbedCommand(cmd, value) {
+        if (!embedEl || !embedEl.contentWindow) return;
+        try {
+            embedEl.contentWindow.postMessage({
+                type: 'tv-embed-cmd',
+                cmd: cmd,
+                value: value
+            }, '*');
+        } catch (e) {}
+    }
+
+    function startEmbedEngine(embedUrl, token) {
+        stopAndRemoveAvPlay();
+        stopWebVideo();
+        stopEmbedVideo();
+        activeMode = 'embed';
+        videoEl.style.display = 'none';
+        if (embedEl) {
+            embedEl.classList.remove('is-hidden');
+            embedEl.src = embedUrl;
+        }
+        embedPaused = false;
+        syncControlsUI();
+        setTimeout(function () {
+            if (playbackToken === token && activeMode === 'embed') {
+                spinnerEl.classList.add('is-hidden');
+            }
+        }, 1800);
     }
 
     function showHud(text) {
@@ -231,7 +280,9 @@
             session.movie ? session.movie.title : (session.directTitle || 'Trình phát Video');
         document.getElementById('player-episode-badge').textContent = ep.name || ('Tập ' + (session.episodeIndex + 1));
 
-        var modeTag = activeMode === 'avplay' ? 'Samsung AVPlay' : (isHlsUrl(ep.url) ? 'Web HLS' : 'HTML5 Video');
+        var modeTag = activeMode === 'avplay'
+            ? 'Samsung AVPlay'
+            : (activeMode === 'embed' ? 'Embed 1080P/4K' : (isHlsUrl(ep.url) ? 'Web HLS' : 'HTML5 Video'));
         document.getElementById('player-stream-badge').textContent = modeTag;
 
         var engineBtnLabel = document.getElementById('player-engine-label');
@@ -314,6 +365,7 @@
 
     function startAvPlayEngine(url, token, allowFallbackToWeb) {
         stopWebVideo();
+        stopEmbedVideo();
         stopAndRemoveAvPlay();
         activeMode = 'avplay';
         ensureAvPlayObject();
@@ -423,6 +475,7 @@
 
     function startWebEngine(url, token, allowFallbackToAvPlay) {
         stopAndRemoveAvPlay();
+        stopEmbedVideo();
         stopWebVideo();
         activeMode = 'web';
         videoEl.style.display = 'block';
@@ -538,14 +591,33 @@
             avBtn.style.display = canUseAvPlay() ? 'inline-flex' : 'none';
         }
 
-        if (pref === 'avplay' && canUseAvPlay()) {
-            startAvPlayEngine(ep.url, token, false);
-        } else if (pref === 'web') {
-            startWebEngine(ep.url, token, false);
-        } else {
-            // 'auto': try workerless Web HLS first, and auto-fallback to Samsung AVPlay on TV if codec requires hardware decode!
-            startWebEngine(ep.url, token, true);
-        }
+        var resolverPromise = (window.TVResolver && typeof window.TVResolver.resolvePlayableTarget === 'function')
+            ? window.TVResolver.resolvePlayableTarget(ep.url)
+            : Promise.resolve({ kind: 'video', url: ep.url });
+
+        resolverPromise.then(function (target) {
+            if (playbackToken !== token) return;
+            if (!target || !target.url) {
+                spinnerEl.classList.add('is-hidden');
+                showStreamError('Không lấy được nguồn phát cho tập này. Hãy thử đổi sang Server khác.');
+                return;
+            }
+            if (target.kind === 'embed') {
+                startEmbedEngine(target.url, token);
+                return;
+            }
+            if (pref === 'avplay' && canUseAvPlay()) {
+                startAvPlayEngine(target.url, token, false);
+            } else if (pref === 'web') {
+                startWebEngine(target.url, token, false);
+            } else {
+                startWebEngine(target.url, token, true);
+            }
+        }).catch(function (err) {
+            if (playbackToken !== token) return;
+            spinnerEl.classList.add('is-hidden');
+            showStreamError('Không thể tải luồng phát (' + (err && err.message ? err.message : 'Lỗi mạng') + '). Hãy thử đổi Server.');
+        });
     }
 
     function showStreamError(msg) {
@@ -567,6 +639,15 @@
     }
 
     function togglePlayPause() {
+        if (activeMode === 'embed') {
+            sendEmbedCommand('togglePlay');
+            embedPaused = !embedPaused;
+            if (embedPaused) persistCurrentPosition(true);
+            showHud(embedPaused ? '❚❚ Tạm dừng' : '▶ Phát');
+            syncControlsUI();
+            showOsd();
+            return;
+        }
         if (activeMode === 'avplay' && canUseAvPlay()) {
             try {
                 var st = window.webapis.avplay.getState();
@@ -601,6 +682,16 @@
     }
 
     function seekBy(deltaSec) {
+        if (activeMode === 'embed') {
+            sendEmbedCommand('seekBy', deltaSec);
+            if (embedDurationSec > 0) {
+                embedCurrentSec = Math.max(0, Math.min(embedDurationSec - 1, embedCurrentSec + deltaSec));
+                updateTimelineUI();
+            }
+            showHud((deltaSec > 0 ? '+' : '') + deltaSec + 's');
+            showOsd();
+            return;
+        }
         var dur = getDurationSec();
         if (dur <= 0) return;
         var cur = getCurrentTimeSec();
@@ -626,6 +717,17 @@
     }
 
     function adjustVolume(deltaPct) {
+        if (activeMode === 'embed' && !(canUseAvPlay() && window.tizen && window.tizen.tvaudiocontrol)) {
+            var s = window.TVStorage.getSettings();
+            var nextEmbedVol = Math.max(0, Math.min(100, (s.volume || 85) + deltaPct));
+            window.TVStorage.updateSettings({ volume: nextEmbedVol });
+            videoEl.volume = nextEmbedVol / 100;
+            sendEmbedCommand('setVolume', nextEmbedVol);
+            syncControlsUI();
+            showHud('Âm lượng: ' + nextEmbedVol + '%');
+            showOsd();
+            return;
+        }
         if (canUseAvPlay() && window.tizen && window.tizen.tvaudiocontrol) {
             try {
                 window.tizen.tvaudiocontrol.setMute(false);
@@ -805,7 +907,31 @@
         init: function (callbacks) {
             callbacks = callbacks || {};
             videoEl = document.getElementById('tv-video');
+            embedEl = document.getElementById('tv-embed-player');
             overlayEl = document.getElementById('video-overlay');
+
+            window.addEventListener('message', function (ev) {
+                if (!isOpen || activeMode !== 'embed') return;
+                var d = ev && ev.data;
+                if (!d || !d.type) return;
+                if (d.type === 'tv-embed-time') {
+                    spinnerEl.classList.add('is-hidden');
+                    embedCurrentSec = d.currentTime || 0;
+                    if (d.duration > 0) embedDurationSec = d.duration;
+                    embedPaused = !!d.paused;
+                    if (!session.hasAppliedResume && session.resumeTargetSec > 5 && embedDurationSec > 0) {
+                        session.hasAppliedResume = true;
+                        if (session.resumeTargetSec < embedDurationSec - 4) {
+                            sendEmbedCommand('seekTo', session.resumeTargetSec);
+                            showHud('Tiếp tục từ ' + formatTime(session.resumeTargetSec));
+                        }
+                    }
+                    updateTimelineUI();
+                    syncControlsUI();
+                } else if (d.type === 'tv-embed-ended') {
+                    handleVideoEnded();
+                }
+            });
             osdEl = document.getElementById('video-osd');
             spinnerEl = document.getElementById('video-spinner');
             errorBoxEl = document.getElementById('video-error-box');
@@ -945,7 +1071,10 @@
                 if (e.clientX && rect.width > 0) {
                     var ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
                     var target = ratio * dur;
-                    if (activeMode === 'avplay' && canUseAvPlay()) {
+                    if (activeMode === 'embed') {
+                        sendEmbedCommand('seekTo', target);
+                        embedCurrentSec = target;
+                    } else if (activeMode === 'avplay' && canUseAvPlay()) {
                         try {
                             window.webapis.avplay.seekTo(Math.floor(target * 1000));
                             avCurrentSec = target;
@@ -1070,6 +1199,7 @@
             clearTimeout(osdTimer);
 
             stopWebVideo();
+            stopEmbedVideo();
             stopAndRemoveAvPlay();
 
             isOpen = false;
