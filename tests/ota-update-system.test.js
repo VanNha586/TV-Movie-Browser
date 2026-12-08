@@ -841,6 +841,124 @@ async function testSettingsUiOtaModalEndToEnd() {
     }
 }
 
+function readZipEntryNamesFromBuffer(buf) {
+    var names = [];
+    // Locate End of Central Directory (EOCD) signature 0x06054b50 near tail of .wgt ZIP archive
+    var eocdOffset = -1;
+    var minSearch = Math.max(0, buf.length - 65557);
+    for (var i = buf.length - 22; i >= minSearch; i--) {
+        if (buf[i] === 0x50 && buf[i + 1] === 0x4B && buf[i + 2] === 0x05 && buf[i + 3] === 0x06) {
+            eocdOffset = i;
+            break;
+        }
+    }
+    assert.ok(eocdOffset >= 0, 'Debug/TV-Movie-Browser.wgt must be a valid ZIP archive with EOCD signature');
+    var totalEntries = buf.readUInt16LE(eocdOffset + 10);
+    var cdOffset = buf.readUInt32LE(eocdOffset + 16);
+    var ptr = cdOffset;
+    for (var e = 0; e < totalEntries && ptr + 46 <= buf.length; e++) {
+        assert.strictEqual(buf.readUInt32LE(ptr), 0x02014B50, 'Central Directory entry must start with 0x02014b50');
+        var uncompressedSize = buf.readUInt32LE(ptr + 24);
+        var nameLen = buf.readUInt16LE(ptr + 28);
+        var extraLen = buf.readUInt16LE(ptr + 30);
+        var commentLen = buf.readUInt16LE(ptr + 32);
+        var entryName = buf.slice(ptr + 46, ptr + 46 + nameLen).toString('utf8').replace(/\\/g, '/');
+        names.push({ name: entryName, size: uncompressedSize });
+        ptr += 46 + nameLen + extraLen + commentLen;
+    }
+    return names;
+}
+
+function testTizenWgtPackagingAndExcludesIntegrity() {
+    var rootDir = path.resolve(__dirname, '..');
+    var yamlPath = path.join(rootDir, 'tizen_web_project.yaml');
+    var yamlText = fs.readFileSync(yamlPath, 'utf8');
+
+    var filesBlockMatch = yamlText.match(/\nfiles:\s*\r?\n((?:\s*-\s*[^\r\n]+\r?\n)+)/);
+    var excludesBlockMatch = yamlText.match(/\nexcludes:\s*\r?\n((?:\s*-\s*[^\r\n]+\r?\n)+)/);
+    assert.ok(filesBlockMatch && filesBlockMatch[1], 'tizen_web_project.yaml must declare files: list');
+    assert.ok(excludesBlockMatch && excludesBlockMatch[1], 'tizen_web_project.yaml must declare excludes: list');
+
+    var parseYamlList = function (block) {
+        return block
+            .split(/\r?\n/)
+            .map(function (l) { return l.replace(/^\s*-\s*/, '').trim(); })
+            .filter(Boolean);
+    };
+
+    var listedFiles = parseYamlList(filesBlockMatch[1]);
+    var excludePatterns = parseYamlList(excludesBlockMatch[1]);
+    var excludeRegexes = excludePatterns.map(function (pat) {
+        return { pattern: pat, regex: new RegExp(pat) };
+    });
+
+    // 1. Every OTA bundle file + config.xml + js/hls.min.js MUST be in `files:` AND MUST NEVER match any regex in `excludes:`
+    //    (Regression guard for `ota/*` regex matching substring `ota` inside `js/ota.js` and stripping `js/ota.js` from `.wgt`!)
+    var requiredWgtFiles = [
+        'config.xml',
+        'index.html',
+        'css/style.css',
+        'icon.png',
+        'js/hls.min.js',
+        'js/ota.js',
+        'js/storage.js',
+        'js/remote.js',
+        'js/resolver.js',
+        'js/google-auth.js',
+        'js/player.js',
+        'js/app.js',
+        'service/proxy-service.js'
+    ];
+
+    requiredWgtFiles.forEach(function (reqFile) {
+        assert.ok(
+            listedFiles.indexOf(reqFile) !== -1,
+            'Required runtime file "' + reqFile + '" must be listed under files: in tizen_web_project.yaml'
+        );
+        excludeRegexes.forEach(function (ex) {
+            assert.strictEqual(
+                ex.regex.test(reqFile),
+                false,
+                'Exclude regex "' + ex.pattern + '" in tizen_web_project.yaml must NEVER match runtime file "' + reqFile + '"'
+            );
+        });
+    });
+
+    // 2. Non-runtime directories (`ota/manifest.json`, `tests/...`, `tools/...`) MUST still be excluded from `.wgt`
+    ['ota/manifest.json', 'tests/ota-update-system.test.js', 'tools/ota-tool.js'].forEach(function (devFile) {
+        var isExcluded = excludeRegexes.some(function (ex) { return ex.regex.test(devFile); });
+        assert.strictEqual(isExcluded, true, 'Dev/server file "' + devFile + '" must match excludes: in tizen_web_project.yaml');
+    });
+
+    // 3. index.html must include failsafe sequential script loader if window.TVOTA ever fails to initialize
+    var indexHtml = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
+    assert.ok(
+        indexHtml.indexOf('if (window.TVOTA) return;') !== -1 && indexHtml.indexOf('fallbackScripts') !== -1,
+        'index.html must include failsafe fallback script loader after js/ota.js'
+    );
+
+    // 4. If Debug/TV-Movie-Browser.wgt exists on disk, inspect its actual ZIP Central Directory to verify js/ota.js & all runtime assets are physically packed!
+    var wgtPath = path.join(rootDir, 'Debug', 'TV-Movie-Browser.wgt');
+    if (fs.existsSync(wgtPath)) {
+        var wgtBuf = fs.readFileSync(wgtPath);
+        var entries = readZipEntryNamesFromBuffer(wgtBuf);
+        var entryMap = {};
+        entries.forEach(function (ent) { entryMap[ent.name] = ent.size; });
+
+        requiredWgtFiles.forEach(function (reqFile) {
+            assert.ok(
+                Object.prototype.hasOwnProperty.call(entryMap, reqFile) && entryMap[reqFile] > 0,
+                'Debug/TV-Movie-Browser.wgt is missing required non-empty file: ' + reqFile
+            );
+        });
+        assert.ok(
+            Object.prototype.hasOwnProperty.call(entryMap, 'author-signature.xml') &&
+            Object.prototype.hasOwnProperty.call(entryMap, 'signature1.xml'),
+            'Debug/TV-Movie-Browser.wgt must contain Samsung Tizen author & distributor signatures'
+        );
+    }
+}
+
 (async function run() {
     console.log('Running Over-The-Air (OTA) In-App Update System Tests...');
     testHashingNormalizationAndValidation();
@@ -851,6 +969,8 @@ async function testSettingsUiOtaModalEndToEnd() {
     console.log('  [PASS] 3. Live LAN OTA server, Private GitHub Token API, IndexedDB storage & 2-strike Crash-Guard Auto-Rollback');
     await testSettingsUiOtaModalEndToEnd();
     console.log('  [PASS] 4. End-to-End Settings UI, nav notification badge, 1-click GitHub OTA update & rollback modal');
+    testTizenWgtPackagingAndExcludesIntegrity();
+    console.log('  [PASS] 5. tizen_web_project.yaml exclude regex safety & Debug/TV-Movie-Browser.wgt ZIP archive verification');
     console.log('ALL OTA UPDATE SYSTEM TESTS PASSED!');
     process.exit(0);
 })().catch(function (err) {

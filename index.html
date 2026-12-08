@@ -555,5 +555,27 @@
     <script src="$WEBAPIS/webapis/webapis.js"></script>
     <script src="js/hls.min.js"></script>
     <script src="js/ota.js"></script>
+    <script>
+        (function () {
+            if (window.TVOTA) return;
+            var fallbackScripts = [
+                'js/storage.js',
+                'js/remote.js',
+                'js/resolver.js',
+                'js/google-auth.js',
+                'js/player.js',
+                'js/app.js'
+            ];
+            function loadNext(idx) {
+                if (idx >= fallbackScripts.length) return;
+                var el = document.createElement('script');
+                el.src = fallbackScripts[idx];
+                el.onload = function () { loadNext(idx + 1); };
+                el.onerror = function () { loadNext(idx + 1); };
+                (document.body || document.documentElement).appendChild(el);
+            }
+            loadNext(0);
+        })();
+    </script>
 </body>
 </html>
