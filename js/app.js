@@ -41,7 +41,8 @@
         wifiOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/><path d="M10.71 5.05A16 16 0 0 1 22.58 9"/><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>',
         download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
         sort: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5h10M11 9h7M11 13h4"/><polyline points="3 17 6 20 9 17"/><path d="M6 18V4"/></svg>',
-        search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>'
+        search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+        google: '<svg viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>'
     };
 
     window.TVIcons = {
@@ -338,6 +339,9 @@
 
     function closeModal() {
         if (!modalOpen) return;
+        if (window.TVGoogleAuth && typeof window.TVGoogleAuth.cancelPendingAuth === 'function') {
+            window.TVGoogleAuth.cancelPendingAuth();
+        }
         document.getElementById('modal-backdrop').classList.add('is-hidden');
         modalOpen = false;
         if (window.TVRemote.hasScope('modal')) {
@@ -2919,6 +2923,261 @@
     /* ==========================================================================
        10. SETTINGS VIEW (Section 4, 7, 8)
        ========================================================================== */
+    function syncHeaderGoogleBadge() {
+        var pill = document.getElementById('btn-header-google-auth');
+        var avatarEl = document.getElementById('header-google-avatar');
+        var labelEl = document.getElementById('header-google-label');
+        if (!pill || !window.TVGoogleAuth) return;
+
+        var signedIn = window.TVGoogleAuth.isSignedIn();
+        var user = window.TVGoogleAuth.getUser();
+        pill.classList.toggle('is-signed-in', signedIn);
+
+        if (signedIn && user) {
+            labelEl.textContent = user.name || user.email || 'Đã đăng nhập';
+            if (user.picture) {
+                avatarEl.innerHTML = '<img class="tv-poster-img" src="' + escHtml(user.picture) + '" alt="" />' +
+                    '<span class="is-hidden">' + SVG_ICONS.google + '</span>';
+            } else {
+                avatarEl.innerHTML = SVG_ICONS.google;
+            }
+        } else {
+            labelEl.textContent = 'Đăng nhập Google';
+            avatarEl.innerHTML = SVG_ICONS.google;
+        }
+    }
+
+    function openExternalSiteGoogleLoginModal(siteUrl) {
+        var cleanSite = window.TVStorage.normalizeUrl(siteUrl || activeExternalWebUrl || '');
+        var host = getHostname(cleanSite) || 'trang web này';
+
+        openModal({
+            title: 'Đăng nhập bằng Google trên ' + host,
+            bodyHtml:
+                '<div style="display:flex;align-items:center;gap:14px;padding:14px 16px;border-radius:14px;background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.4);">' +
+                    '<div style="width:40px;height:40px;border-radius:50%;background:#FFFFFF;display:flex;align-items:center;justify-content:center;flex-shrink:0;">' + SVG_ICONS.google + '</div>' +
+                    '<div style="font-size:15px;color:#E2E8F0;line-height:1.5;">' +
+                        'Để bảo mật tài khoản, chuẩn <strong>Google OAuth 2.0</strong> yêu cầu bạn đăng nhập trực tiếp trên tên miền thật <code>https://' + escHtml(host) + '</code> (chặn đăng nhập trong khung nhúng Proxy <code>127.0.0.1</code> để tránh lỗi <code>400: origin_mismatch</code>).' +
+                    '</div>' +
+                '</div>' +
+                '<p style="font-size:15px;color:#CBD5E1;line-height:1.5;">Hãy bấm <strong>"Mở trực tiếp ' + escHtml(host) + ' để Đăng nhập Google"</strong> bên dưới — trang web sẽ mở trên cửa sổ trình duyệt gốc để bạn đăng nhập tài khoản Google bình thường:</p>',
+            buttons: [
+                { label: 'Đóng', className: 'btn-ghost' },
+                {
+                    label: 'Tài khoản Google của App',
+                    className: 'btn-ghost',
+                    onClick: function () {
+                        closeModal();
+                        openGoogleAccountModal();
+                    }
+                },
+                {
+                    label: 'Mở trực tiếp ' + host + ' để Đăng nhập Google',
+                    className: 'btn-primary',
+                    autofocus: true,
+                    onClick: function () {
+                        closeModal();
+                        if (cleanSite) {
+                            window.TVResolver.openWithoutIframe(cleanSite, 'samsung-browser');
+                        }
+                    }
+                }
+            ]
+        });
+    }
+
+    function openGoogleAccountModal() {
+        if (!window.TVGoogleAuth) return;
+        var st = window.TVGoogleAuth.getState();
+        var signedIn = window.TVGoogleAuth.isSignedIn();
+        var user = window.TVGoogleAuth.getUser();
+        var redirectUri = window.TVGoogleAuth.getRedirectUri();
+
+        var externalSiteBanner = '';
+        var hasExternalWeb = currentView === 'browser' && activeExternalWebUrl && /^https?:\/\//i.test(activeExternalWebUrl) &&
+            !(window.TVResolver && window.TVResolver.isGoogleSearchUrl && window.TVResolver.isGoogleSearchUrl(activeExternalWebUrl));
+        if (hasExternalWeb) {
+            var extHost = getHostname(activeExternalWebUrl);
+            externalSiteBanner =
+                '<div class="google-site-redirect-banner">' +
+                    '<div style="font-size:14px;color:#FEF3C7;flex:1;min-width:220px;">' +
+                        'Đang xem <strong>' + escHtml(extHost) + '</strong>: Nếu muốn đăng nhập Google vào riêng trang <strong>' + escHtml(extHost) + '</strong> mà không bị lỗi <code>origin_mismatch</code>:' +
+                    '</div>' +
+                    '<button type="button" id="btn-gmodal-open-site-direct" class="btn-insite-action btn-sm" data-focusable="true">' +
+                        'Mở ' + escHtml(extHost) + ' gốc để Đăng nhập' +
+                    '</button>' +
+                '</div>';
+        }
+
+        if (signedIn && user) {
+            var initial = String(user.name || user.email || 'G').charAt(0).toUpperCase();
+            var syncTimeStr = st.lastSyncAt ? formatRelativeTime(st.lastSyncAt) : 'Chưa đồng bộ lần nào';
+
+            openModal({
+                title: 'Tài khoản Google & Đồng bộ Cloud',
+                bodyHtml:
+                    externalSiteBanner +
+                    '<div class="google-profile-banner">' +
+                        '<div class="google-profile-pic">' +
+                            (user.picture
+                                ? ('<img class="tv-poster-img" src="' + escHtml(user.picture) + '" alt="" /><span class="is-hidden">' + escHtml(initial) + '</span>')
+                                : escHtml(initial)) +
+                        '</div>' +
+                        '<div style="min-width:0;flex:1;">' +
+                            '<div style="font-size:20px;font-weight:800;color:#FFFFFF;">' + escHtml(user.name) + '</div>' +
+                            '<div style="font-size:14px;color:#6EE7B7;">' + escHtml(user.email) + '</div>' +
+                            '<div id="gmodal-sync-status" style="font-size:13px;color:#94A3B8;margin-top:4px;">Đồng bộ Google Drive gần nhất: ' + escHtml(syncTimeStr) + '</div>' +
+                        '</div>' +
+                    '</div>' +
+                    '<div style="display:flex;flex-direction:column;gap:10px;">' +
+                        '<button type="button" id="btn-gdrive-upload" class="btn-primary" data-focusable="true" data-autofocus="true">' +
+                            '<span class="btn-icon">' + SVG_ICONS.download + '</span>' +
+                            '<span>Đồng bộ Tủ phim, Website &amp; Tiến độ lên Google Drive</span>' +
+                        '</button>' +
+                        '<button type="button" id="btn-gdrive-download" class="btn-accent-outline" data-focusable="true">' +
+                            '<span class="btn-icon">' + SVG_ICONS.refresh + '</span>' +
+                            '<span>Tải dữ liệu từ Google Drive về thiết bị này</span>' +
+                        '</button>' +
+                    '</div>',
+                onMount: function () {
+                    var extBtn = document.getElementById('btn-gmodal-open-site-direct');
+                    if (extBtn) {
+                        extBtn.addEventListener('click', function () {
+                            closeModal();
+                            window.TVResolver.openWithoutIframe(activeExternalWebUrl, 'samsung-browser');
+                        });
+                    }
+                    var statusLine = document.getElementById('gmodal-sync-status');
+                    document.getElementById('btn-gdrive-upload').addEventListener('click', function () {
+                        statusLine.textContent = 'Đang tải dữ liệu sao lưu lên Google Drive...';
+                        window.TVGoogleAuth.uploadBackupToDrive().then(function () {
+                            statusLine.textContent = 'Đã đồng bộ lên Google Drive thành công vừa xong!';
+                            showToast('Đã đồng bộ dữ liệu lên Google Drive thành công!');
+                        }).catch(function (err) {
+                            statusLine.textContent = 'Lỗi: ' + err.message;
+                            showToast(err.message);
+                        });
+                    });
+                    document.getElementById('btn-gdrive-download').addEventListener('click', function () {
+                        statusLine.textContent = 'Đang tải dữ liệu từ Google Drive về TV...';
+                        window.TVGoogleAuth.downloadBackupFromDrive().then(function () {
+                            closeModal();
+                            showToast('Đã khôi phục dữ liệu từ Google Drive thành công!');
+                        }).catch(function (err) {
+                            statusLine.textContent = 'Lỗi: ' + err.message;
+                            showToast(err.message);
+                        });
+                    });
+                },
+                buttons: [
+                    { label: 'Đóng', className: 'btn-ghost' },
+                    {
+                        label: 'Đăng xuất Google',
+                        className: 'btn-danger-outline',
+                        onClick: function () {
+                            window.TVGoogleAuth.signOut();
+                            closeModal();
+                            showToast('Đã đăng xuất tài khoản Google');
+                        }
+                    }
+                ]
+            });
+            return;
+        }
+
+        openModal({
+            title: 'Đăng nhập bằng Google (OAuth 2.0 & Smart TV)',
+            bodyHtml:
+                externalSiteBanner +
+                '<p style="font-size:14px;color:#CBD5E1;line-height:1.5;">Đăng nhập tài khoản Google để đồng bộ Tủ phim, Danh sách Website và Lịch sử xem giữa máy tính và TV Samsung qua <strong>Google Drive</strong>:</p>' +
+                '<div class="form-field">' +
+                    '<label class="form-label" for="f-google-client-id">Google OAuth Client ID (*.apps.googleusercontent.com) *</label>' +
+                    '<input id="f-google-client-id" type="text" class="tv-input" data-focusable="true" placeholder="VD: 123456789-abcxyz.apps.googleusercontent.com" value="' + escHtml(st.clientId || '') + '" />' +
+                '</div>' +
+                '<div class="form-field">' +
+                    '<label class="form-label" for="f-google-client-secret">Client Secret (Chỉ cần nếu dùng mã kích hoạt TV &amp; Limited Input)</label>' +
+                    '<input id="f-google-client-secret" type="password" class="tv-input" data-focusable="true" placeholder="Để trống nếu đăng nhập bằng Cửa sổ Web trên PC" value="' + escHtml(st.clientSecret || '') + '" />' +
+                '</div>' +
+                '<div style="font-size:12px;color:#94A3B8;background:rgba(15,23,42,0.8);padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,0.2);">' +
+                    '• Trên <strong>PC / Trình duyệt Web</strong>: Tạo OAuth Client loại <em>Web application</em> trong Google Cloud Console và thêm Redirect URI: <code>' + escHtml(redirectUri) + '</code><br/>' +
+                    '• Trên <strong>TV Samsung (.wgt)</strong>: Tạo OAuth Client loại <em>TVs and Limited Input devices</em> để đăng nhập bằng điện thoại qua <code>google.com/device</code> (không bao giờ bị <code>origin_mismatch</code>).' +
+                '</div>' +
+                '<div id="gmodal-device-box" class="is-hidden"></div>' +
+                '<div style="display:flex;gap:10px;flex-wrap:wrap;" data-focus-row="google-auth-actions">' +
+                    '<button type="button" id="btn-google-login-popup" class="btn-primary" data-focusable="true" data-autofocus="true">' +
+                        '<span class="btn-icon" style="background:#fff;border-radius:50%;padding:2px;display:inline-flex;">' + SVG_ICONS.google + '</span>' +
+                        '<span>Đăng nhập bằng Cửa sổ Google (PC)</span>' +
+                    '</button>' +
+                    '<button type="button" id="btn-google-login-tvcode" class="btn-accent-outline" data-focusable="true">' +
+                        '<span class="btn-icon">' + SVG_ICONS.tv + '</span>' +
+                        '<span>Đăng nhập bằng Mã TV (google.com/device)</span>' +
+                    '</button>' +
+                '</div>',
+            onMount: function () {
+                var cidInput = document.getElementById('f-google-client-id');
+                var csecInput = document.getElementById('f-google-client-secret');
+                var devBox = document.getElementById('gmodal-device-box');
+
+                var extBtn = document.getElementById('btn-gmodal-open-site-direct');
+                if (extBtn) {
+                    extBtn.addEventListener('click', function () {
+                        closeModal();
+                        window.TVResolver.openWithoutIframe(activeExternalWebUrl, 'samsung-browser');
+                    });
+                }
+
+                document.getElementById('btn-google-login-popup').addEventListener('click', function () {
+                    var cid = cidInput.value.trim();
+                    window.TVGoogleAuth.saveClientConfig(cid, csecInput.value.trim());
+                    devBox.classList.remove('is-hidden');
+                    devBox.className = 'google-device-code-box';
+                    devBox.innerHTML = '<div style="color:#E2E8F0;font-weight:700;">Đang chờ bạn xác nhận đăng nhập trong cửa sổ Google...</div>';
+
+                    window.TVGoogleAuth.startWebPopupLogin(cid).then(function (u) {
+                        closeModal();
+                        showToast('Xin chào ' + (u.name || u.email) + '! Đã đăng nhập Google thành công.');
+                    }).catch(function (err) {
+                        devBox.innerHTML = '<div style="color:#FDA4AF;font-size:14px;">' + escHtml(err.message) + '</div>';
+                        showToast(err.message);
+                    });
+                });
+
+                document.getElementById('btn-google-login-tvcode').addEventListener('click', function () {
+                    var cid = cidInput.value.trim();
+                    var csec = csecInput.value.trim();
+                    window.TVGoogleAuth.saveClientConfig(cid, csec);
+                    devBox.classList.remove('is-hidden');
+                    devBox.className = 'google-device-code-box';
+                    devBox.innerHTML = '<div style="color:#E2E8F0;">Đang lấy mã kích hoạt TV từ máy chủ Google...</div>';
+
+                    window.TVGoogleAuth.requestTvDeviceCode(cid, csec).then(function (dInfo) {
+                        devBox.innerHTML =
+                            '<div style="font-size:14px;color:#CBD5E1;">Mở <strong>' + escHtml(dInfo.verificationUrl) + '</strong> trên điện thoại hoặc máy tính và nhập mã:</div>' +
+                            '<div class="google-user-code">' + escHtml(dInfo.userCode) + '</div>' +
+                            '<button type="button" id="btn-open-gdevice-url" class="btn-ghost btn-sm" data-focusable="true">Mở ' + escHtml(dInfo.verificationUrl) + ' ngay</button>' +
+                            '<div style="font-size:13px;color:#94A3B8;">Đang tự động chờ xác nhận từ điện thoại của bạn...</div>';
+                        var openVerifyBtn = document.getElementById('btn-open-gdevice-url');
+                        if (openVerifyBtn) {
+                            openVerifyBtn.addEventListener('click', function () {
+                                window.TVResolver.openWithoutIframe(dInfo.verificationUrl, 'samsung-browser');
+                            });
+                        }
+                        return window.TVGoogleAuth.pollTvDeviceToken(dInfo);
+                    }).then(function (u) {
+                        closeModal();
+                        showToast('Xin chào ' + (u.name || u.email) + '! Đã kết nối TV với Google.');
+                    }).catch(function (err) {
+                        devBox.innerHTML = '<div style="color:#FDA4AF;font-size:14px;">' + escHtml(err.message) + '</div>';
+                        showToast(err.message);
+                    });
+                });
+            },
+            buttons: [
+                { label: 'Đóng', className: 'btn-ghost' }
+            ]
+        });
+    }
+
     function openBackupRestoreModal() {
         var exported = window.TVStorage.exportBackupJson();
         openModal({
@@ -2962,8 +3221,21 @@
             'Đang lưu: ' + st.websites.length + ' website • ' + st.movies.length + ' bộ phim • ' + st.history.length + ' lịch sử (~' + kbUsed + ' KB) • ' +
             'Local Proxy: ' + (proxyUp ? 'Sẵn sàng (8123)' : 'Chế độ trực tiếp') + ' • Mạng: ' + (isOff ? 'Mất kết nối' : 'Trực tuyến');
 
+        var gSigned = window.TVGoogleAuth && window.TVGoogleAuth.isSignedIn();
+        var gUser = gSigned ? window.TVGoogleAuth.getUser() : null;
+
         panel.innerHTML =
-            '<h2 class="card-section-title">Trình phát Video &amp; Dữ liệu</h2>' +
+            '<h2 class="card-section-title">Trình phát Video &amp; Tài khoản</h2>' +
+            '<button type="button" id="set-google-account" class="setting-item-btn" data-focusable="true">' +
+                '<div style="display:flex;align-items:center;gap:12px;">' +
+                    '<span style="width:28px;height:28px;border-radius:50%;background:#FFFFFF;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;">' + SVG_ICONS.google + '</span>' +
+                    '<div>' +
+                        '<div class="setting-label-main">' + (gSigned && gUser ? ('Google: ' + escHtml(gUser.name || gUser.email)) : 'Đăng nhập Tài khoản Google &amp; Đồng bộ Cloud') + '</div>' +
+                        '<div class="setting-label-sub">' + (gSigned && gUser ? ('Đã kết nối (' + escHtml(gUser.email) + ') • Bấm để đồng bộ Google Drive') : 'Đồng bộ Tủ phim, Website &amp; Lịch sử xem qua Google Drive (OAuth 2.0)') + '</div>' +
+                    '</div>' +
+                '</div>' +
+                '<span class="setting-value-pill' + (gSigned ? ' is-on' : '') + '">' + (gSigned ? 'ĐÃ KẾT NỐI' : 'Đăng nhập') + '</span>' +
+            '</button>' +
             '<button type="button" id="set-autonext" class="setting-item-btn" data-focusable="true">' +
                 '<div><div class="setting-label-main">Tự động chuyển tập (Auto Next)</div><div class="setting-label-sub">Tự chuyển sang tập kế tiếp khi hết video</div></div>' +
                 '<span class="setting-value-pill' + (s.autoNext ? ' is-on' : '') + '">' + (s.autoNext ? 'ĐANG BẬT' : 'ĐANG TẮT') + '</span>' +
@@ -2997,6 +3269,9 @@
                 '<span class="setting-value-pill">Khôi phục</span>' +
             '</button>';
 
+        document.getElementById('set-google-account').addEventListener('click', function () {
+            openGoogleAccountModal();
+        });
         document.getElementById('set-autonext').addEventListener('click', function () {
             window.TVStorage.updateSettings({ autoNext: !s.autoNext });
         });
@@ -3062,6 +3337,14 @@
     }
 
     function bindStaticButtons() {
+        // Header Google Sign-In button
+        var headerGoogleBtn = document.getElementById('btn-header-google-auth');
+        if (headerGoogleBtn) {
+            headerGoogleBtn.addEventListener('click', function () {
+                openGoogleAccountModal();
+            });
+        }
+
         // Top nav pills
         var navPills = document.querySelectorAll('#top-nav .nav-pill');
         for (var i = 0; i < navPills.length; i++) {
@@ -3267,6 +3550,8 @@
                     var fbUrl = window.TVResolver.buildInSiteSearchUrl(currentBrowserContextUrl, qFallback);
                     if (fbUrl) navigateBrowserTo(fbUrl, true);
                 }
+            } else if (d.type === 'tv-site-google-login-intercepted') {
+                openExternalSiteGoogleLoginModal(d.siteUrl || activeExternalWebUrl);
             } else if (d.type === 'tv-proxy-video-found' && d.url) {
                 detectedVideoUrl = d.url;
                 document.getElementById('browser-video-btn-label').textContent = 'Phát Video Toàn Màn Hình';
@@ -3356,7 +3641,19 @@
             window.TVResolver.ensureProxyReady(true);
         }
 
+        if (window.TVGoogleAuth && typeof window.TVGoogleAuth.init === 'function') {
+            window.TVGoogleAuth.init();
+            window.TVGoogleAuth.subscribe(function () {
+                syncHeaderGoogleBadge();
+                if (currentView === 'settings') {
+                    renderSettingsView();
+                    window.TVRemote.refreshFocus();
+                }
+            });
+        }
+
         window.TVIcons.hydrate(document);
+        syncHeaderGoogleBadge();
         syncOmniboxIndicator('');
         syncInSiteSearchContext('portal://phim-moi');
         updateClock();

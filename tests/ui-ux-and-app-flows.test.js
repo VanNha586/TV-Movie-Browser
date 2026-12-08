@@ -15,12 +15,23 @@ function runStaticTizenAudit() {
     var css = fs.readFileSync(path.join(ROOT, 'css', 'style.css'), 'utf8');
     var appJs = fs.readFileSync(path.join(ROOT, 'js', 'app.js'), 'utf8');
     var configXml = fs.readFileSync(path.join(ROOT, 'config.xml'), 'utf8');
+    var projectYaml = fs.readFileSync(path.join(ROOT, 'tizen_web_project.yaml'), 'utf8');
 
     // 1. All JS modules compile cleanly without syntax errors
-    ['js/storage.js', 'js/remote.js', 'js/resolver.js', 'js/player.js', 'js/app.js', 'js/main.js', 'service/proxy-service.js'].forEach(function (rel) {
+    ['js/storage.js', 'js/remote.js', 'js/resolver.js', 'js/google-auth.js', 'js/player.js', 'js/app.js', 'js/main.js', 'service/proxy-service.js'].forEach(function (rel) {
         var code = fs.readFileSync(path.join(ROOT, rel), 'utf8');
         new vm.Script(code, { filename: rel });
     });
+
+    // 1b. Every local <script src="js/..."> in index.html must be included in tizen_web_project.yaml for .wgt packaging
+    var scriptTagRe = /<script\b[^>]*\bsrc=["'](js\/[^"']+)["']/gi;
+    var sm;
+    while ((sm = scriptTagRe.exec(html)) !== null) {
+        assert.ok(
+            projectYaml.indexOf('- ' + sm[1]) !== -1,
+            'tizen_web_project.yaml must include script referenced in index.html: ' + sm[1]
+        );
+    }
 
     // 2. CSS Tizen 3.0-6.0 Compatibility: NO `inset:` shorthand anywhere
     assert.strictEqual(/\binset\s*:/.test(css), false, 'css/style.css must not use `inset:` shorthand (unsupported on Tizen 3.0-6.0)');
@@ -441,7 +452,7 @@ async function runAppEndToEndFlows() {
             });
         };
 
-        ['../js/storage.js', '../js/remote.js', '../js/resolver.js', '../js/player.js', '../js/app.js'].forEach(function (mod) {
+        ['../js/storage.js', '../js/remote.js', '../js/resolver.js', '../js/google-auth.js', '../js/player.js', '../js/app.js'].forEach(function (mod) {
             delete require.cache[require.resolve(mod)];
             require(mod);
         });

@@ -33,6 +33,7 @@ files:
   - images/tizen_32.png
   - index.html
   - js/app.js
+  - js/google-auth.js
   - js/hls.min.js
   - js/player.js
   - js/remote.js

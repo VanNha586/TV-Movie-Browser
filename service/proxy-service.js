@@ -28,6 +28,43 @@ var MAX_REQ_BODY_BYTES = 2 * 1024 * 1024;
 
 var serverInstance = null;
 var lastActiveTargetOrigin = '';
+var oauthPendingTokens = {};
+
+function cleanupExpiredOauthTokens() {
+    var now = Date.now();
+    var keys = Object.keys(oauthPendingTokens);
+    for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        if (!oauthPendingTokens[k] || (now - oauthPendingTokens[k].ts) > 120000) {
+            delete oauthPendingTokens[k];
+        }
+    }
+}
+
+function buildOauthCallbackHtml() {
+    return (
+        '<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8" />' +
+        '<title>Đăng nhập Google — TV Movie Browser</title>' +
+        '<style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#05070E;color:#F8FAFC;font-family:"Segoe UI",sans-serif;text-align:center;}' +
+        '.box{max-width:460px;padding:32px;border-radius:20px;background:#101528;border:1px solid rgba(148,163,184,0.3);box-shadow:0 20px 50px rgba(0,0,0,0.6);}' +
+        'h2{margin:0 0 10px;font-size:22px;}p{margin:0;color:#CBD5E1;font-size:15px;line-height:1.5;}</style></head>' +
+        '<body><div class="box"><h2 id="st-title">Đang xác thực tài khoản Google...</h2><p id="st-desc">Vui lòng đợi trong giây lát.</p></div>' +
+        '<script>(function(){' +
+        'function parseParams(str){var out={};var clean=String(str||"").replace(/^[#?]/,"");if(!clean)return out;var parts=clean.split("&");' +
+        'for(var i=0;i<parts.length;i++){var kv=parts[i].split("=");if(!kv[0])continue;try{out[decodeURIComponent(kv[0])]=decodeURIComponent((kv[1]||"").replace(/\\+/g," "));}catch(e){out[kv[0]]=kv[1]||"";}}return out;}' +
+        'var hp=parseParams(window.location.hash);var qp=parseParams(window.location.search);' +
+        'var state=hp.state||qp.state||"";var token=hp.access_token||"";var expires=parseInt(hp.expires_in||"3600",10)||3600;var err=hp.error||qp.error||"";' +
+        'var payload=JSON.stringify({state:state,accessToken:token,expiresIn:expires,error:err});' +
+        'try{if(window.opener){window.opener.postMessage({type:"tv-google-oauth-callback",state:state,accessToken:token,expiresIn:expires,error:err},"*");}}catch(e){}' +
+        'var xhr=new XMLHttpRequest();xhr.open("POST","/oauth/token-relay",true);xhr.setRequestHeader("Content-Type","application/json;charset=UTF-8");' +
+        'xhr.onreadystatechange=function(){if(xhr.readyState===4){' +
+        'var tEl=document.getElementById("st-title");var dEl=document.getElementById("st-desc");' +
+        'if(token){tEl.textContent="Đăng nhập Google thành công!";dEl.textContent="Đã kết nối với TV Movie Browser. Cửa sổ này sẽ tự đóng...";setTimeout(function(){try{window.close();}catch(e){}},1200);}' +
+        'else{tEl.textContent="Đăng nhập chưa hoàn tất";dEl.textContent=err?("Google trả về: "+err):"Không nhận được mã truy cập OAuth 2.0.";}' +
+        '}};xhr.send(payload);' +
+        '})();</script></body></html>'
+    );
+}
 
 function cloneOptionsWith(base, overrides) {
     var out = {};
@@ -91,6 +128,27 @@ function isSelfProxyTarget(targetUrl, proxyPort) {
     var hostLower = String(parsed.hostname || '').toLowerCase();
     var isLoopback = (hostLower === '127.0.0.1' || hostLower === 'localhost' || hostLower === '::1' || hostLower === '[::1]');
     return isLoopback && parsed.port === proxyPort;
+}
+
+function isGoogleAccountsUrl(targetUrl) {
+    var parsed = parseHttpUrl(targetUrl);
+    if (!parsed) return false;
+    return String(parsed.hostname || '').toLowerCase() === 'accounts.google.com';
+}
+
+function buildExternalGoogleAuthInterceptHtml(siteUrl, authUrl) {
+    var safeSite = JSON.stringify(String(siteUrl || ''));
+    var safeAuth = JSON.stringify(String(authUrl || ''));
+    return (
+        '<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8" />' +
+        '<title>Đăng nhập Google OAuth 2.0</title>' +
+        '<style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#05070E;color:#F8FAFC;font-family:"Segoe UI",sans-serif;text-align:center;}' +
+        '.card{max-width:520px;padding:32px;border-radius:20px;background:#101528;border:1px solid rgba(56,189,248,0.4);}</style></head>' +
+        '<body><div class="card"><h2>Đang chuyển sang chế độ Đăng nhập Google an toàn...</h2>' +
+        '<p style="color:#CBD5E1;line-height:1.5;">Google OAuth 2.0 yêu cầu xác thực trực tiếp trên tên miền HTTPS gốc thay vì qua Local Proxy (127.0.0.1).</p></div>' +
+        '<script>(function(){try{if(window.parent&&window.parent!==window){window.parent.postMessage({type:"tv-site-google-login-intercepted",siteUrl:' + safeSite + ',authUrl:' + safeAuth + '},"*");}}catch(e){}})();</script>' +
+        '</body></html>'
+    );
 }
 
 function sanitizeSetCookie(cookieVal) {
@@ -179,10 +237,27 @@ function buildInjectedBridgeScript(targetUrl, proxyOrigin) {
             'if(!shouldRawProxy(abs))return abs;' +
             'return PROXY_ORIGIN+"/raw?url="+encodeURIComponent(abs)+"&referer="+encodeURIComponent(TARGET_URL);' +
         '}' +
+        'function isGoogleAuthEndpoint(u){' +
+            'if(!u)return false;' +
+            'return /^https?:\\/\\/accounts\\.google\\.com\\/(o\\/oauth2|gsi\\/|signin|ServiceLogin|v3\\/signin)/i.test(String(u));' +
+        '}' +
         'function wrapFrame(u){' +
             'var abs=toAbs(u);' +
-            'if(!abs||!/^https?:\\/\\//i.test(abs)||isAlreadyProxied(abs))return u;' +
+            'if(!abs||!/^https?:\\/\\//i.test(abs)||isAlreadyProxied(abs)||isGoogleAuthEndpoint(abs))return u;' +
             'return PROXY_ORIGIN+"/proxy?url="+encodeURIComponent(abs)+"&referer="+encodeURIComponent(TARGET_URL);' +
+        '}' +
+        // Intercept third-party website Google OAuth popups (which Google blocks on 127.0.0.1 with Error 400: origin_mismatch)
+        // and delegate cleanly to parent TV App so user can open the authentic HTTPS domain directly!
+        'if(window.open){' +
+            'var origWinOpen=window.open;' +
+            'window.open=function(u,name,specs){' +
+                'var absOpen=toAbs(u);' +
+                'if(isGoogleAuthEndpoint(absOpen)){' +
+                    'try{window.parent.postMessage({type:"tv-site-google-login-intercepted",siteUrl:TARGET_URL,authUrl:absOpen},"*");}catch(e){}' +
+                    'return {closed:false,close:function(){this.closed=true;},focus:function(){},postMessage:function(){}};' +
+                '}' +
+                'return origWinOpen.apply(this,arguments);' +
+            '};' +
         '}' +
         // 0. Patch History pushState & replaceState so Next.js / React / Vue SPAs (e.g. tv360.vn) never throw cross-origin SecurityError due to <base href>!
         'if(window.history){' +
@@ -229,12 +304,32 @@ function buildInjectedBridgeScript(targetUrl, proxyOrigin) {
             '};' +
         '}' +
         // 3. Rewrite child <iframe src="..."> dynamically (e.g. embed video frames with Referer requirement)
+        //    and guard Google Identity Services (accounts.google.com/gsi/) button iframes from 127.0.0.1 origin_mismatch popups
+        'function findGuardedGsiIframeAt(x,y,targetEl){' +
+            'var gFrames=document.querySelectorAll("iframe[data-tv-gsi-guarded=\\"1\\"]");' +
+            'for(var i=0;i<gFrames.length;i++){' +
+                'var gf=gFrames[i];' +
+                'if(targetEl&&targetEl.querySelector&&targetEl.querySelector("iframe[data-tv-gsi-guarded=\\"1\\"]")===gf)return gf;' +
+                'var r=gf.getBoundingClientRect();' +
+                'if(r.width>0&&r.height>0&&x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom)return gf;' +
+            '}' +
+            'return null;' +
+        '}' +
         'function patchIframes(root){' +
             'if(!root||!root.querySelectorAll)return;' +
             'var frames=root.querySelectorAll("iframe[src]");' +
             'for(var i=0;i<frames.length;i++){' +
                 'var s=frames[i].getAttribute("src");' +
-                'if(s&&s!=="about:blank"&&!isAlreadyProxied(s)&&!/^javascript:/i.test(s)&&!/^blob:/i.test(s)){' +
+                'if(!s||s==="about:blank"||/^javascript:/i.test(s)||/^blob:/i.test(s))continue;' +
+                'var absSrc=toAbs(s);' +
+                'if(isGoogleAuthEndpoint(absSrc)){' +
+                    'if(/^https?:\\/\\/accounts\\.google\\.com\\/gsi\\/button/i.test(absSrc)&&frames[i].getAttribute("data-tv-gsi-guarded")!=="1"){' +
+                        'frames[i].setAttribute("data-tv-gsi-guarded","1");' +
+                        'try{frames[i].style.pointerEvents="none";if(frames[i].parentElement)frames[i].parentElement.style.cursor="pointer";}catch(e){}' +
+                    '}' +
+                    'continue;' +
+                '}' +
+                'if(!isAlreadyProxied(s)){' +
                     'frames[i].setAttribute("src",wrapFrame(s));' +
                 '}' +
             '}' +
@@ -244,13 +339,24 @@ function buildInjectedBridgeScript(targetUrl, proxyOrigin) {
             'mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["src"]});' +
         '}' +
         'document.addEventListener("DOMContentLoaded",function(){patchIframes(document);});' +
-        // 4. Intercept plain link clicks (only when default wasn't already handled by SPA router, or for full navigations)
+        // 4. Intercept clicks on guarded Google Sign-In buttons or plain links
         'document.addEventListener("click",function(e){' +
+            'var gsiHit=findGuardedGsiIframeAt(e.clientX||0,e.clientY||0,e.target);' +
+            'if(gsiHit){' +
+                'e.preventDefault();if(e.stopPropagation)e.stopPropagation();' +
+                'try{window.parent.postMessage({type:"tv-site-google-login-intercepted",siteUrl:TARGET_URL,authUrl:gsiHit.getAttribute("src")||""},"*");}catch(err){}' +
+                'return;' +
+            '}' +
             'var a=e.target&&e.target.closest?e.target.closest("a[href]"):null;' +
             'if(!a)return;' +
             'var href=a.getAttribute("href");' +
             'if(!href||href.charAt(0)==="#"||/^javascript:/i.test(href))return;' +
             'var abs=toAbs(href);' +
+            'if(isGoogleAuthEndpoint(abs)){' +
+                'e.preventDefault();' +
+                'try{window.parent.postMessage({type:"tv-site-google-login-intercepted",siteUrl:TARGET_URL,authUrl:abs},"*");}catch(err){}' +
+                'return;' +
+            '}' +
             'if(/^https?:\\/\\//i.test(abs)){' +
                 'e.preventDefault();' +
                 'var nextProxy=wrapFrame(abs);' +
@@ -274,9 +380,19 @@ function buildInjectedBridgeScript(targetUrl, proxyOrigin) {
                     'if(clickable&&clickable.style){lastHoverEl=clickable;try{clickable.style.outline="2px solid #E11D48";}catch(err){}}' +
                 '}' +
             '}else if(d.type==="tv-cursor-click"){' +
+                'var gsiCursorHit=findGuardedGsiIframeAt(d.x,d.y,null);' +
+                'if(gsiCursorHit){' +
+                    'try{window.parent.postMessage({type:"tv-site-google-login-intercepted",siteUrl:TARGET_URL,authUrl:gsiCursorHit.getAttribute("src")||""},"*");}catch(err){}' +
+                    'return;' +
+                '}' +
                 'var target=document.elementFromPoint(d.x,d.y);' +
                 'if(!target)return;' +
                 'if(target.tagName==="IFRAME"){' +
+                    'var tSrc=toAbs(target.getAttribute("src")||"");' +
+                    'if(isGoogleAuthEndpoint(tSrc)){' +
+                        'try{window.parent.postMessage({type:"tv-site-google-login-intercepted",siteUrl:TARGET_URL,authUrl:tSrc},"*");}catch(err){}' +
+                        'return;' +
+                    '}' +
                     'try{' +
                         'var r=target.getBoundingClientRect();' +
                         'target.contentWindow.postMessage({type:"tv-cursor-click",x:d.x-r.left,y:d.y-r.top},"*");' +
@@ -377,8 +493,11 @@ function rewriteProxiedHtml(html, finalTargetUrl, proxyOrigin) {
         .replace(/(?:window\.|document\.)?location\.protocol\s*!==?\s*(["'])https:\1/g, 'false')
         .replace(/(["'])https:\1\s*!==?\s*(?:window\.|document\.)?location\.protocol/g, 'false');
 
-    // Rewrite static `<iframe src="https://...">` attributes already in server HTML
+    // Rewrite static `<iframe src="https://...">` attributes already in server HTML (excluding Google Auth frames)
     adjusted = adjusted.replace(/<iframe([^>]*?)\ssrc=(["'])(https?:\/\/[^"']+)\2/gi, function (full, attrs, quote, srcUrl) {
+        if (/^https?:\/\/accounts\.google\.com\//i.test(srcUrl)) {
+            return full;
+        }
         var wrapped = proxyOrigin + '/proxy?url=' + encodeURIComponent(srcUrl) + '&referer=' + encodeURIComponent(normalizedBase);
         return '<iframe' + attrs + ' src=' + quote + wrapped + quote;
     });
@@ -679,6 +798,68 @@ function createProxyHttpServer(port) {
             return;
         }
 
+        if (pathname === '/oauth/callback' && req.method === 'GET') {
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(buildOauthCallbackHtml(), 'utf8');
+            return;
+        }
+
+        if (pathname === '/oauth/token-relay' && req.method === 'POST') {
+            collectRequestBody(req, function (bErr, bodyBuf) {
+                if (bErr || !bodyBuf) {
+                    res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ status: 'error', message: 'Invalid OAuth payload' }));
+                    return;
+                }
+                cleanupExpiredOauthTokens();
+                try {
+                    var parsedBody = JSON.parse(bodyBuf.toString('utf8'));
+                    var stKey = String(parsedBody.state || '').trim();
+                    if (stKey) {
+                        var existingKeys = Object.keys(oauthPendingTokens);
+                        while (existingKeys.length >= 12) {
+                            delete oauthPendingTokens[existingKeys.shift()];
+                        }
+                        oauthPendingTokens[stKey] = {
+                            accessToken: String(parsedBody.accessToken || ''),
+                            expiresIn: parseInt(parsedBody.expiresIn || 3600, 10) || 3600,
+                            error: String(parsedBody.error || ''),
+                            ts: Date.now()
+                        };
+                    }
+                    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ status: 'ok' }));
+                } catch (parseErr) {
+                    res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ status: 'error', message: 'Malformed JSON' }));
+                }
+            });
+            return;
+        }
+
+        if (pathname === '/oauth/poll' && req.method === 'GET') {
+            cleanupExpiredOauthTokens();
+            var pollState = String(query.state || '').trim();
+            if (!pollState || !Object.prototype.hasOwnProperty.call(oauthPendingTokens, pollState)) {
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+                res.end(JSON.stringify({ status: 'pending' }));
+                return;
+            }
+            var record = oauthPendingTokens[pollState];
+            delete oauthPendingTokens[pollState];
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            if (record.error) {
+                res.end(JSON.stringify({ status: 'error', error: record.error }));
+            } else {
+                res.end(JSON.stringify({
+                    status: 'ok',
+                    accessToken: record.accessToken,
+                    expiresIn: record.expiresIn
+                }));
+            }
+            return;
+        }
+
         if (pathname === '/raw' || pathname === '/proxy') {
             var targetUrl = query.url ? String(query.url) : '';
             var customReferer = query.referer ? String(query.referer) : '';
@@ -690,6 +871,11 @@ function createProxyHttpServer(port) {
             if (isSelfProxyTarget(targetUrl, actualPort)) {
                 res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
                 res.end(JSON.stringify({ status: 'error', message: 'Self-proxy loop blocked' }));
+                return;
+            }
+            if (pathname === '/proxy' && isGoogleAccountsUrl(targetUrl)) {
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+                res.end(buildExternalGoogleAuthInterceptHtml(customReferer, targetUrl), 'utf8');
                 return;
             }
             handleProxiedUpstreamRequest(req, res, targetUrl, customReferer, proxyOrigin, pathname === '/proxy');
