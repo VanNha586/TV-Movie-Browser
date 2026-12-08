@@ -38,6 +38,7 @@
     var autoNextRemaining = 0;
     var speedIndex = 0;
     var avSuspendedByHide = false;
+    var lastRenderedTimelineSec = -1;
 
     // Debounced fast-seek state (prevents flooding AVPlay / HLS decoder on remote key hold)
     var seekDebounceTimer = null;
@@ -241,7 +242,12 @@
 
     function showOsd(keepAlive) {
         if (!osdEl) return;
+        var wasHidden = osdEl.classList.contains('osd-hidden');
         osdEl.classList.remove('osd-hidden');
+        if (wasHidden) {
+            lastRenderedTimelineSec = -1;
+            updateTimelineUI();
+        }
         clearTimeout(osdTimer);
         if (!keepAlive && !isCurrentlyPaused() && !isDrawerOpen) {
             osdTimer = setTimeout(function () {
@@ -390,7 +396,14 @@
     }
 
     function updateTimelineUI(previewSec) {
-        var cur = typeof previewSec === 'number' ? previewSec : getCurrentTimeSec();
+        var isPreview = typeof previewSec === 'number';
+        if (!isPreview && !isOsdVisible()) return;
+
+        var cur = isPreview ? previewSec : getCurrentTimeSec();
+        var wholeSec = Math.floor(cur || 0);
+        if (!isPreview && wholeSec === lastRenderedTimelineSec) return;
+        lastRenderedTimelineSec = wholeSec;
+
         var dur = getDurationSec();
         var curStr = formatTime(cur);
         var totStr = dur > 0 ? formatTime(dur) : '--:--';
@@ -446,13 +459,19 @@
                 },
                 oncurrentplaytime: function (currentTimeMs) {
                     if (playbackToken !== token || activeMode !== 'avplay') return;
-                    document.documentElement.classList.add('avplay-active');
-                    spinnerEl.classList.add('is-hidden');
+                    if (!document.documentElement.classList.contains('avplay-active')) {
+                        document.documentElement.classList.add('avplay-active');
+                    }
+                    if (!spinnerEl.classList.contains('is-hidden')) {
+                        spinnerEl.classList.add('is-hidden');
+                    }
                     avCurrentSec = (currentTimeMs || 0) / 1000;
-                    try {
-                        var dMs = window.webapis.avplay.getDuration();
-                        if (dMs > 0) avDurationSec = dMs / 1000;
-                    } catch (e) {}
+                    if (avDurationSec <= 0) {
+                        try {
+                            var dMs = window.webapis.avplay.getDuration();
+                            if (dMs > 0) avDurationSec = dMs / 1000;
+                        } catch (e) {}
+                    }
                     updateTimelineUI();
                 },
                 onstreamcompleted: function () {
@@ -615,6 +634,7 @@
 
         cancelAutoNext();
         clearPendingSeek();
+        lastRenderedTimelineSec = -1;
         hideStreamError();
         spinnerEl.classList.remove('is-hidden');
 
@@ -663,8 +683,10 @@
                 startEmbedEngine(target.url, token);
                 return;
             }
-            if (pref === 'avplay' && canUseAvPlay()) {
-                startAvPlayEngine(target.url, token, false);
+            // On real Samsung Smart TV hardware (canUseAvPlay), ALWAYS prioritize hardware AVPlay ASIC decoding
+            // in 'auto' mode (zero main-thread CPU demuxing!) with automatic fallback to Web HLS if needed.
+            if ((pref === 'avplay' || pref === 'auto') && canUseAvPlay()) {
+                startAvPlayEngine(target.url, token, pref === 'auto');
             } else if (pref === 'web') {
                 startWebEngine(target.url, token, false);
             } else {

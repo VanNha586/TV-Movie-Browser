@@ -27,6 +27,10 @@
     var lastFocusDescriptor = null;
     var pendingScopeTimer = null;
     var pressFeedbackTimer = null;
+    var lastKeyNavTs = 0;
+    var lastRepeatMoveTs = 0;
+    var lastPointerX = -1;
+    var lastPointerY = -1;
 
     function closestEl(el, selector) {
         if (!el) return null;
@@ -47,7 +51,7 @@
         if (!target) return;
         try {
             if (typeof target.scrollBy === 'function') {
-                target.scrollBy({ left: dx || 0, top: dy || 0, behavior: 'smooth' });
+                target.scrollBy({ left: dx || 0, top: dy || 0, behavior: 'auto' });
                 return;
             }
         } catch (e) {
@@ -93,16 +97,12 @@
     function getVisibleRect(el) {
         if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return null;
         if (el.classList && el.classList.contains('is-hidden')) return null;
-        var style = window.getComputedStyle ? window.getComputedStyle(el) : null;
-        if (style) {
-            if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
+        if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden')) return null;
+        if (el.offsetParent === null) {
+            var style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+            if (!style || style.position !== 'fixed' || style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
                 return null;
             }
-            if (el.offsetParent === null && style.position !== 'fixed') {
-                return null;
-            }
-        } else if (el.offsetParent === null) {
-            return null;
         }
         var rect = el.getBoundingClientRect();
         if (!rect || rect.width <= 0 || rect.height <= 0) return null;
@@ -125,7 +125,30 @@
 
     function getFocusableItemsWithRects(root) {
         var scope = root || getActiveScopeRoot();
-        var nodes = scope.querySelectorAll('[data-focusable="true"]');
+        var nodes;
+        // Fast path on Samsung TV: when browsing main app shell (scope === document.body),
+        // only scan #top-nav and the single active .tv-view instead of all 6 views + hidden video OSD + modal!
+        if (scope === document.body && document.getElementById) {
+            var topNavEl = document.getElementById('top-nav');
+            var activeViewEl = document.querySelector ? document.querySelector('.tv-view.is-active') : null;
+            if (topNavEl && activeViewEl) {
+                var navNodes = topNavEl.querySelectorAll('[data-focusable="true"]');
+                var viewNodes = activeViewEl.querySelectorAll('[data-focusable="true"]');
+                var combined = [];
+                var nIdx;
+                var nr;
+                for (nIdx = 0; nIdx < navNodes.length; nIdx++) {
+                    nr = getVisibleRect(navNodes[nIdx]);
+                    if (nr) combined.push({ el: navNodes[nIdx], rect: nr });
+                }
+                for (nIdx = 0; nIdx < viewNodes.length; nIdx++) {
+                    nr = getVisibleRect(viewNodes[nIdx]);
+                    if (nr) combined.push({ el: viewNodes[nIdx], rect: nr });
+                }
+                return combined;
+            }
+        }
+        nodes = scope.querySelectorAll('[data-focusable="true"]');
         var items = [];
         for (var i = 0; i < nodes.length; i++) {
             var r = getVisibleRect(nodes[i]);
@@ -199,7 +222,8 @@
             p = p.parentElement || p.parentNode;
         }
         var idxInContainer = 0;
-        if (containerEl && containerEl.querySelectorAll) {
+        // Only scan container siblings when element lacks a direct id (saves repeated querySelectorAll on every D-Pad move)
+        if (!el.id && containerEl && containerEl.querySelectorAll) {
             var siblings = containerEl.querySelectorAll('[data-focusable="true"]');
             for (var i = 0; i < siblings.length; i++) {
                 if (siblings[i] === el) {
@@ -283,6 +307,35 @@
         var fx = fromRect.left + fromRect.width / 2;
         var fy = fromRect.top + fromRect.height / 2;
         var fromRow = closestEl(fromEl, '[data-focus-row]');
+        var isVertical = (direction === 'up' || direction === 'down');
+
+        // Pass 1 (for vertical UP/DOWN): find nearest row band distance so wide inputs (like #browser-insite-input
+        // or #browser-url-input) in the immediately adjacent toolbar are NEVER skipped over!
+        var minVerticalGap = Infinity;
+        if (isVertical) {
+            for (var v = 0; v < candidateItems.length; v++) {
+                var vCand = candidateItems[v].el;
+                if (vCand === fromEl) continue;
+                var vr = candidateItems[v].rect;
+                var vcy = vr.top + vr.height / 2;
+                var vdy = vcy - fy;
+                var vSameRow = fromRow && closestEl(vCand, '[data-focus-row]') === fromRow;
+                if (vSameRow && fromRow.classList && fromRow.classList.contains('tv-rail-track')) continue;
+                if (vSameRow && Math.abs(vdy) < 18) continue;
+
+                var vValid = direction === 'down'
+                    ? ((vr.top >= fromRect.top + 10) && (vdy > 8))
+                    : ((vr.bottom <= fromRect.bottom - 10) && (vdy < -8));
+                if (!vValid) continue;
+
+                var vGap = direction === 'down'
+                    ? Math.max(0, vr.top - fromRect.bottom)
+                    : Math.max(0, fromRect.top - vr.bottom);
+                if (vGap < minVerticalGap) {
+                    minVerticalGap = vGap;
+                }
+            }
+        }
 
         var best = null;
         var bestScore = Infinity;
@@ -302,22 +355,30 @@
             var crossDist = 0;
 
             if (direction === 'right') {
-                // Prefer items within same horizontal row first
+                // Allow stepping right onto buttons sitting inside or to the right of wide inputs (e.g. Input -> Clear X -> Submit)
                 isValid = (r.left >= fromRect.left + 8) && (dx > 4);
                 primaryDist = Math.max(0, r.left - fromRect.right);
                 crossDist = Math.abs(dy);
             } else if (direction === 'left') {
-                isValid = (r.right <= fromRect.right - 8) && (dx < -4);
+                // Allow stepping left from an inner clear button (e.g. #btn-insite-clear) back onto its parent wide input (#browser-insite-input)!
+                isValid = ((r.right <= fromRect.right - 8) || (r.left < fromRect.left - 16)) && (dx < -4);
                 primaryDist = Math.max(0, fromRect.left - r.right);
                 crossDist = Math.abs(dy);
             } else if (direction === 'down') {
                 isValid = (r.top >= fromRect.top + 10) && (dy > 8);
                 primaryDist = Math.max(0, r.top - fromRect.bottom);
-                crossDist = Math.abs(dx);
+                // Span-overlap distance: 0 whenever fx falls anywhere across [r.left, r.right] (critical for full-width search bars!)
+                var hOverlapGapDown = (fx >= r.left && fx <= r.right)
+                    ? 0
+                    : Math.min(Math.abs(fx - r.left), Math.abs(fx - r.right));
+                crossDist = hOverlapGapDown + Math.abs(dx) * 0.03;
             } else if (direction === 'up') {
                 isValid = (r.bottom <= fromRect.bottom - 10) && (dy < -8);
                 primaryDist = Math.max(0, fromRect.top - r.bottom);
-                crossDist = Math.abs(dx);
+                var hOverlapGapUp = (fx >= r.left && fx <= r.right)
+                    ? 0
+                    : Math.min(Math.abs(fx - r.left), Math.abs(fx - r.right));
+                crossDist = hOverlapGapUp + Math.abs(dx) * 0.03;
             }
 
             if (!isValid) continue;
@@ -334,14 +395,18 @@
                     score = 10000 + primaryDist + crossDist * 4;
                 }
             } else {
-                if (sameRow && (direction === 'up' || direction === 'down')) {
-                    // Within a multi-row grid, allow vertical travel; within a 1D horizontal rail, skip same rail
-                    if (fromRow.classList && fromRow.classList.contains('tv-rail-track')) {
+                if (sameRow) {
+                    // Within a multi-row grid, allow vertical travel; within a 1D horizontal rail/toolbar, skip same row
+                    if (fromRow.classList && (fromRow.classList.contains('tv-rail-track') || Math.abs(dy) < 18)) {
                         continue;
                     }
                 }
-                score = primaryDist * 2.4 + crossDist * 0.85;
-                // Bonus if moving up into active nav button
+                var bandSkipPenalty = (minVerticalGap < Infinity && primaryDist > minVerticalGap + 44) ? 1400 : 0;
+                // On vertical UP/DOWN into a search bar, land on the text <input> first rather than the tiny inline 'X' clear button
+                var clearBtnVerticalPenalty = (cand.classList && cand.classList.contains('url-clear-btn')) ? 340 : 0;
+                score = bandSkipPenalty + clearBtnVerticalPenalty + primaryDist * 2.6 + crossDist * 0.9;
+
+                // Bonus if moving up into active nav button within the top-nav band
                 if (direction === 'up' && cand.classList && cand.classList.contains('is-active') && closestEl(cand, '#top-nav')) {
                     score -= 220;
                 }
@@ -539,6 +604,8 @@
     }
 
     function handleKeyDown(e) {
+        var now = Date.now();
+        lastKeyNavTs = now;
         var action = normalizeKeyEvent(e);
 
         // Inside text input editing mode on Samsung On-Screen Keyboard
@@ -595,6 +662,15 @@
             return;
         }
 
+        // Throttle rapid hardware D-Pad key-hold repeats on Samsung TV (~13 moves/sec max) to prevent main-thread frame drops
+        if (e.repeat && (action === 'LEFT' || action === 'RIGHT' || action === 'UP' || action === 'DOWN')) {
+            if ((now - lastRepeatMoveTs) < 72) {
+                e.preventDefault();
+                return;
+            }
+            lastRepeatMoveTs = now;
+        }
+
         if (action === 'LEFT') {
             e.preventDefault();
             moveFocus('left');
@@ -629,10 +705,21 @@
             document.addEventListener('keydown', handleKeyDown, true);
 
             // Pointer / Mouse / Samsung Magic Cursor sync
+            // Guard against synthetic Chromium mouseover events fired during D-Pad scrolling under a stationary cursor!
             document.addEventListener('mouseover', function (e) {
                 if (isEditingInput) return;
+                if ((Date.now() - lastKeyNavTs) < 420) return;
+                var px = typeof e.clientX === 'number' ? e.clientX : -1;
+                var py = typeof e.clientY === 'number' ? e.clientY : -1;
+                if (px >= 0 && py >= 0) {
+                    if (Math.abs(px - lastPointerX) < 4 && Math.abs(py - lastPointerY) < 4) {
+                        return;
+                    }
+                    lastPointerX = px;
+                    lastPointerY = py;
+                }
                 var target = e.target && e.target.closest ? e.target.closest('[data-focusable="true"]') : null;
-                if (target && getActiveScopeRoot().contains(target)) {
+                if (target && target !== currentEl && getActiveScopeRoot().contains(target)) {
                     setFocus(target, { skipScroll: true });
                 }
             });

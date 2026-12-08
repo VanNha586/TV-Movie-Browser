@@ -485,6 +485,29 @@ async function runBrowserOmniboxVsInSiteDomTests() {
                 }
             });
         }
+        if (url.indexOf('wp-json%2Fwp%2Fv2%2Fposts') !== -1 || url.indexOf('wp-json/wp/v2/posts') !== -1) {
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                text: function () {
+                    return Promise.resolve(JSON.stringify([
+                        { slug: 'day-so-dau-tien', title: { rendered: 'Dãy Số Đầu Tiên Phần 2' }, date: '2026-01-01' },
+                        { slug: 'con-ra-the-thong-gi-nua', title: { rendered: 'Còn Ra Thể Thống Gì Nữa' }, date: '2026-01-01' }
+                    ]));
+                }
+            });
+        }
+        if (url.indexOf('pho%20son%20hai') !== -1) {
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                json: function () {
+                    return Promise.resolve({
+                        items: [{ name: 'Phó Sơn Hải', origin_name: 'The Journey of Legend', slug: 'pho-son-hai', year: 2025 }]
+                    });
+                }
+            });
+        }
         return Promise.resolve({
             ok: true,
             status: 200,
@@ -553,6 +576,18 @@ async function runBrowserOmniboxVsInSiteDomTests() {
         decodeURIComponent(iframe.src).indexOf('https://tv360.vn/tim-kiem?q=vtv1%20hd') !== -1,
         'Dedicated In-Site Search on tv360.vn must search inside tv360.vn'
     );
+
+    // 3. Vietnamese accent-stripped relevance ranking in Kho Phim HLS ("pho son hai" -> "Phó Sơn Hải" #1 ahead of random HHKungfu posts)
+    var rankedMovies = await global.TVResolver.searchCatalog('pho son hai', 12);
+    assert.ok(rankedMovies.length >= 3, 'searchCatalog should return combined PhimAPI + HHKungfu items');
+    assert.strictEqual(rankedMovies[0].name, 'Phó Sơn Hải', 'Exact Vietnamese title match "Phó Sơn Hải" must rank #1 for "pho son hai"');
+
+    // 4. Samsung Tizen TV 60fps CSS Performance Guard (no box-shadow transition, no smooth scroll lag on .tv-scroll-area/.tv-rail-track)
+    var cssRaw = fs.readFileSync(path.join(ROOT, 'css', 'style.css'), 'utf8');
+    var focusRule = cssRaw.match(/\[data-focusable="true"\]\s*\{[^}]+\}/);
+    assert.ok(focusRule && !/box-shadow/.test(focusRule[0]), '[data-focusable="true"] transition must NOT animate box-shadow on TV GPUs');
+    var scrollAreaRule = cssRaw.match(/\.tv-scroll-area\s*\{[^}]+\}/);
+    assert.ok(scrollAreaRule && !/scroll-behavior:\s*smooth/.test(scrollAreaRule[0]), '.tv-scroll-area must use instant scroll-behavior: auto on TV');
 }
 
 (async function main() {

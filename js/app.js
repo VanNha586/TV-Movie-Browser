@@ -170,7 +170,7 @@
         var bg = bgColor || '#9F1239';
         var fallbackStyle = 'background: linear-gradient(135deg, ' + escHtml(bg) + ', #0F172A);';
         if (posterUrl) {
-            return '<img class="tv-poster-img" src="' + escHtml(posterUrl) + '" alt="' + escHtml(title) + '" loading="lazy" />' +
+            return '<img class="tv-poster-img" src="' + escHtml(posterUrl) + '" alt="' + escHtml(title) + '" loading="lazy" decoding="async" />' +
                 '<div class="poster-fallback is-hidden" style="' + fallbackStyle + '">' + escHtml(initials) + '</div>';
         }
         return '<div class="poster-fallback" style="' + fallbackStyle + '">' + escHtml(initials) + '</div>';
@@ -272,17 +272,19 @@
             }
         });
 
-        // Live instant search while typing plain movie names (no need to even click button)
+        // Live instant search while typing plain movie names on PC (disabled on Samsung Tizen TV so
+        // On-Screen Virtual Keyboard IME stays 100% responsive and searches once when pressing "Xong" / Done)
         if (typeof options.onLiveType === 'function') {
             inputEl.addEventListener('input', function () {
                 clearTimeout(liveTimer);
+                if (window.tizen) return;
                 var val = String(inputEl.value || '').trim();
                 if (val.length < 2 || /^https?:\/\//i.test(val) || /^portal:\/\//i.test(val) || /^[a-z0-9-]+\.[a-z]{2,}/i.test(val)) {
                     return;
                 }
                 liveTimer = setTimeout(function () {
                     options.onLiveType(val);
-                }, 550);
+                }, 750);
             });
         }
     }
@@ -3404,7 +3406,7 @@
         var mm = now.getMinutes();
         var str = (hh < 10 ? '0' + hh : hh) + ':' + (mm < 10 ? '0' + mm : mm);
         var el = document.getElementById('tv-clock');
-        if (el) el.textContent = str;
+        if (el && el.textContent !== str) el.textContent = str;
     }
 
     function exitTizenApplication() {
@@ -3568,6 +3570,13 @@
 
         // Dedicated In-Site Search Bar (Searches ONLY inside the website currently open)
         var insiteInput = document.getElementById('browser-insite-input');
+        var insiteScopeBadge = document.getElementById('insite-scope-badge');
+        if (insiteScopeBadge && insiteInput) {
+            insiteScopeBadge.addEventListener('click', function () {
+                window.TVRemote.setFocus(insiteInput);
+                insiteInput.focus();
+            });
+        }
         var insiteForm = document.getElementById('browser-insite-form');
         if (insiteForm && insiteInput) {
             insiteForm.addEventListener('submit', function (e) {

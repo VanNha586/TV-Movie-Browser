@@ -548,14 +548,106 @@ async function runRemoteAndPlayerTests() {
     global.TVRemote.safeScrollBy(legacyScrollBox, 0, 250);
     assert.strictEqual(legacyScrollBox.scrollTop, 350, 'safeScrollBy must fall back cleanly to scrollBy(dx, dy) on Tizen 3.0');
 
-    // TEST 6: TVPlayer resolves hhkungfu:// URI before AVPlay, sets 4K 3840x2160 DisplayRect, handles suspend/restore, debounces rapid seek, and marks 100% on end
+    // TEST 5b: 1920x1080 Browser View D-Pad Geometry into wide #browser-insite-input (regression test for real Samsung TV)
+    settingsPanel.innerHTML = '';
+    historyList.innerHTML = '';
+    var subbarRow = createNode('DIV', {
+        id: 'mock-subbar',
+        attrs: { 'data-focus-row': 'browser-shortcuts' },
+        rect: { left: 0, top: 154, right: 1920, bottom: 204, width: 1920, height: 50 }
+    });
+    var chipLeft = createNode('BUTTON', {
+        id: 'mock-chip-hhk',
+        attrs: { 'data-focusable': 'true' },
+        rect: { left: 44, top: 160, right: 180, bottom: 196, width: 136, height: 36 }
+    });
+    var chipRightHls = createNode('BUTTON', {
+        id: 'mock-chip-hls',
+        attrs: { 'data-focusable': 'true' },
+        rect: { left: 1430, top: 160, right: 1650, bottom: 196, width: 220, height: 36 }
+    });
+    subbarRow.appendChild(chipLeft);
+    subbarRow.appendChild(chipRightHls);
+
+    var insiteRow = createNode('DIV', {
+        id: 'mock-insite-bar',
+        attrs: { 'data-focus-row': 'browser-insite-row' },
+        rect: { left: 0, top: 208, right: 1920, bottom: 262, width: 1920, height: 54 }
+    });
+    var insiteInput = createNode('INPUT', {
+        id: 'mock-browser-insite-input',
+        attrs: { 'data-focusable': 'true', 'type': 'search' },
+        rect: { left: 295, top: 214, right: 1645, bottom: 254, width: 1350, height: 40 }
+    });
+    var insiteClearBtn = createNode('BUTTON', {
+        id: 'mock-btn-insite-clear',
+        className: 'url-clear-btn insite-clear-btn',
+        attrs: { 'data-focusable': 'true' },
+        rect: { left: 1609, top: 219, right: 1639, bottom: 249, width: 30, height: 30 }
+    });
+    var insiteSubmitBtn = createNode('BUTTON', {
+        id: 'mock-btn-insite-submit',
+        attrs: { 'data-focusable': 'true' },
+        rect: { left: 1657, top: 214, right: 1876, bottom: 254, width: 219, height: 40 }
+    });
+    insiteRow.appendChild(insiteInput);
+    insiteRow.appendChild(insiteClearBtn);
+    insiteRow.appendChild(insiteSubmitBtn);
+
+    var portalCatsRow = createNode('DIV', {
+        id: 'mock-portal-cats',
+        attrs: { 'data-focus-row': 'portal-cats' },
+        rect: { left: 0, top: 272, right: 1920, bottom: 322, width: 1920, height: 50 }
+    });
+    var catPhimMoi = createNode('BUTTON', {
+        id: 'mock-cat-phim-moi',
+        attrs: { 'data-focusable': 'true' },
+        rect: { left: 44, top: 276, right: 225, bottom: 316, width: 181, height: 40 }
+    });
+    portalCatsRow.appendChild(catPhimMoi);
+
+    viewWebsites.appendChild(subbarRow);
+    viewWebsites.appendChild(insiteRow);
+    viewWebsites.appendChild(portalCatsRow);
+
+    // 5b-1: Pressing DOWN from far-left shortcut chip (hhkungfu.ee) MUST land on #browser-insite-input (never skip row!)
+    global.TVRemote.setFocus(chipLeft);
+    document.dispatchEvent(makeEvent('keydown', { keyCode: 40, which: 40 }));
+    assert.strictEqual(global.TVRemote.getCurrentFocus(), insiteInput, 'DOWN from far-left shortcut chip must land on wide #browser-insite-input');
+
+    // 5b-2: Pressing DOWN from right-side shortcut chip (Tìm Phim HLS) MUST land on #browser-insite-input (not tiny X clear button)
+    global.TVRemote.setFocus(chipRightHls);
+    document.dispatchEvent(makeEvent('keydown', { keyCode: 40, which: 40 }));
+    assert.strictEqual(global.TVRemote.getCurrentFocus(), insiteInput, 'DOWN from right-side shortcut chip must land on #browser-insite-input instead of inline clear X');
+
+    // 5b-3: Pressing UP from far-left category tab (Phim Mới Cập Nhật) MUST land on #browser-insite-input (never leap to subbar!)
+    global.TVRemote.setFocus(catPhimMoi);
+    document.dispatchEvent(makeEvent('keydown', { keyCode: 38, which: 38 }));
+    assert.strictEqual(global.TVRemote.getCurrentFocus(), insiteInput, 'UP from Phim Mới Cập Nhật tab must land on #browser-insite-input');
+
+    // 5b-4: Horizontal RIGHT from input -> clear X -> submit, and LEFT from clear X -> back onto input!
+    document.dispatchEvent(makeEvent('keydown', { keyCode: 39, which: 39 }));
+    assert.strictEqual(global.TVRemote.getCurrentFocus(), insiteClearBtn, 'RIGHT from input must reach inline clear X button');
+    document.dispatchEvent(makeEvent('keydown', { keyCode: 37, which: 37 }));
+    assert.strictEqual(global.TVRemote.getCurrentFocus(), insiteInput, 'LEFT from inline clear X button must return cleanly to parent wide input');
+
+    // 5b-5: Synthetic scroll mouseover right after keydown MUST NOT hijack D-Pad focus!
+    document.dispatchEvent(makeEvent('mouseover', { target: catPhimMoi, clientX: 100, clientY: 290 }));
+    assert.strictEqual(global.TVRemote.getCurrentFocus(), insiteInput, 'Synthetic mouseover immediately after D-Pad keydown must be ignored');
+
+    // Clean up mock browser bars before player tests
+    viewWebsites.removeChild(subbarRow);
+    viewWebsites.removeChild(insiteRow);
+    viewWebsites.removeChild(portalCatsRow);
+
+    // TEST 6: TVPlayer in default 'auto' mode prioritizes hardware AVPlay on Samsung TV, resolves hhkungfu:// URI, sets 4K 3840x2160 DisplayRect, handles suspend/restore, debounces rapid seek, and marks 100% on end
     var hhkMovie = global.TVStorage.saveMovie({
         title: 'Thôn Phệ 4K Test',
         episodes: [
             { id: 'ep_hhk_1', name: 'Tập 1', url: 'hhkungfu://play?post_id=836&ep=tap-1&sv=1&type=vip4kv2' }
         ]
     });
-    global.TVStorage.updateSettings({ playerEngine: 'avplay' }, true);
+    global.TVStorage.updateSettings({ playerEngine: 'auto' }, true);
 
     global.TVPlayer.openMovie(hhkMovie.id, 0, 0);
     await new Promise(function (r) { setTimeout(r, 40); });

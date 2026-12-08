@@ -1141,16 +1141,70 @@
             .catch(function () { return []; });
     }
 
+    function normalizeViFold(str) {
+        var s = String(str || '').toLowerCase();
+        if (typeof s.normalize === 'function') {
+            try {
+                s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+            } catch (e) {}
+        }
+        return s
+            .replace(/đ/g, 'd')
+            .replace(/[àáạảãâầấậẩẫăằắặẳẵ]/g, 'a')
+            .replace(/[èéẹẻẽêềếệểễ]/g, 'e')
+            .replace(/[ìíịỉĩ]/g, 'i')
+            .replace(/[òóọỏõôồốộổỗơờớợởỡ]/g, 'o')
+            .replace(/[ùúụủũưừứựửữ]/g, 'u')
+            .replace(/[ỳýỵỷỹ]/g, 'y')
+            .replace(/[^a-z0-9\s]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    function scoreMovieTitleMatch(item, foldedQuery, queryTokens) {
+        var foldedName = normalizeViFold(item && item.name);
+        var foldedOrigin = normalizeViFold(item && item.originName);
+        if (!foldedName) return 0;
+        if (foldedName === foldedQuery || foldedOrigin === foldedQuery) return 1000;
+        if (foldedName.indexOf(foldedQuery) === 0) return 850;
+        if (foldedName.indexOf(foldedQuery) !== -1 || foldedOrigin.indexOf(foldedQuery) !== -1) return 700;
+
+        var matched = 0;
+        for (var i = 0; i < queryTokens.length; i++) {
+            if (foldedName.indexOf(queryTokens[i]) !== -1 || foldedOrigin.indexOf(queryTokens[i]) !== -1) {
+                matched++;
+            }
+        }
+        if (queryTokens.length > 0 && matched === queryTokens.length) return 500;
+        return matched * 80;
+    }
+
     function searchCatalog(keyword, limit) {
         var q = String(keyword || '').trim();
         if (!q || q.length < 2) return Promise.resolve([]);
+        var foldedQ = normalizeViFold(q);
+        var tokens = foldedQ ? foldedQ.split(' ').filter(Boolean) : [];
+
         return Promise.all([
             searchPhimApi(q, limit || 12),
             fetchHHKungfuFeed(1, q)
         ]).then(function (results) {
             var listA = results[0] || [];
             var listB = (results[1] || []).slice(0, 8);
-            return listB.concat(listA);
+            var combined = listA.concat(listB);
+            return combined
+                .map(function (item, idx) {
+                    return {
+                        item: item,
+                        idx: idx,
+                        score: scoreMovieTitleMatch(item, foldedQ, tokens)
+                    };
+                })
+                .sort(function (a, b) {
+                    if (b.score !== a.score) return b.score - a.score;
+                    return a.idx - b.idx;
+                })
+                .map(function (entry) { return entry.item; });
         });
     }
 
