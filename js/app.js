@@ -806,6 +806,7 @@
        ========================================================================== */
     var PORTAL_CATEGORIES = [
         { id: 'phim-moi', label: 'Phim Mới Cập Nhật' },
+        { id: 'hhtm', label: 'Hoạt Hình TM 4K (HHTM)' },
         { id: 'hhkungfu', label: 'Hoạt Hình 3D (HHKungfu)' },
         { id: 'phim-bo', label: 'Phim Bộ' },
         { id: 'phim-le', label: 'Phim Lẻ' },
@@ -877,6 +878,7 @@
         var isWebSearch = (window.TVResolver && window.TVResolver.isWebSearchRoute && window.TVResolver.isWebSearchRoute(currentBrowserContextUrl)) ||
             (window.TVResolver && window.TVResolver.isGoogleSearchUrl && window.TVResolver.isGoogleSearchUrl(currentBrowserContextUrl));
         var isHhkPortal = /^portal:\/\/(hhkungfu|search-hhkungfu)/i.test(currentBrowserContextUrl);
+        var isHhtmPortal = /^portal:\/\/(hhtm|search-hhtm)/i.test(currentBrowserContextUrl);
         var isPortal = /^portal:\/\//i.test(currentBrowserContextUrl);
 
         var label = 'Kho Phim HLS';
@@ -887,6 +889,10 @@
             label = 'HHKungfu 3D';
             placeholder = 'Nhập tên hoạt hình 3D cần tìm riêng trong HHKungfu...';
             btnText = 'Tìm trong HHKungfu';
+        } else if (isHhtmPortal) {
+            label = 'HHTM Thuyết Minh 4K';
+            placeholder = 'Nhập tên hoạt hình thuyết minh cần tìm riêng trong HHTM...';
+            btnText = 'Tìm trong HHTM';
         } else if (isPortal || isWebSearch) {
             label = 'Kho Phim HLS';
             placeholder = isWebSearch
@@ -918,9 +924,13 @@
         var iframe = document.getElementById('browser-iframe');
         var isIframeShown = iframe && !iframe.classList.contains('is-hidden');
 
-        // 1. Currently viewing HHKungfu 3D Native Adapter
+        // 1. Currently viewing HHKungfu 3D or HHTM 4K Native Adapter
         if (/^portal:\/\/(hhkungfu|search-hhkungfu)/i.test(ctx) || (!isIframeShown && /(^|\.)hhkungfu\.[a-z]+/i.test(ctx))) {
             navigateBrowserTo('portal://search-hhkungfu/' + encodeURIComponent(keyword), true);
+            return;
+        }
+        if (/^portal:\/\/(hhtm|search-hhtm)/i.test(ctx) || (!isIframeShown && /(^|\.)hhtm\.[a-z]+/i.test(ctx))) {
+            navigateBrowserTo('portal://search-hhtm/' + encodeURIComponent(keyword), true);
             return;
         }
 
@@ -1282,7 +1292,7 @@
         }
 
         var headingText = searchQuery
-            ? ('Kết quả tìm kiếm trong ' + (catId === 'hhkungfu' ? 'HHKungfu 3D' : 'Kho Phim HLS') + ': "' + escHtml(searchQuery) + '"')
+            ? ('Kết quả tìm kiếm trong ' + (catId === 'hhkungfu' ? 'HHKungfu 3D' : (catId === 'hhtm' ? 'HHTM Thuyết Minh 4K' : 'Kho Phim HLS')) + ': "' + escHtml(searchQuery) + '"')
             : ('Kho Phim Trực Tuyến • Trang ' + pg);
 
         var reqToken = ++portalRequestToken;
@@ -1292,6 +1302,7 @@
                 '<div class="portal-cat-tabs">' + tabsHtml + '</div>' +
                 '<div style="display:flex;align-items:center;gap:8px;">' +
                     (catId === 'hhkungfu' && !searchQuery ? '<button type="button" id="btn-portal-hhk-raw" class="btn-accent-outline btn-sm" data-focusable="true">Mở Web Gốc hhkungfu.ee (Proxy)</button>' : '') +
+                    (catId === 'hhtm' && !searchQuery ? '<button type="button" id="btn-portal-hhtm-raw" class="btn-accent-outline btn-sm" data-focusable="true">Mở Web Gốc hhtm.shop (Proxy)</button>' : '') +
                     (!searchQuery && pg > 1 ? '<button type="button" id="btn-portal-prev" class="btn-ghost btn-sm" data-focusable="true">← Trang ' + (pg - 1) + '</button>' : '') +
                     (!searchQuery ? '<button type="button" id="btn-portal-next" class="btn-ghost btn-sm" data-focusable="true">Trang ' + (pg + 1) + ' →</button>' : '') +
                 '</div>' +
@@ -1316,6 +1327,12 @@
                 navigateBrowserTo('https://hhkungfu.ee', true, 'proxy-web');
             });
         }
+        var hhtmRawBtn = document.getElementById('btn-portal-hhtm-raw');
+        if (hhtmRawBtn) {
+            hhtmRawBtn.addEventListener('click', function () {
+                navigateBrowserTo('https://hhtm.shop', true, 'proxy-web');
+            });
+        }
 
         var prevBtn = document.getElementById('btn-portal-prev');
         if (prevBtn) {
@@ -1336,7 +1353,11 @@
             'Kho Phim Trực Tuyến HLS: Bấm chọn phim bất kỳ để xem toàn màn hình, chọn Vietsub / Thuyết Minh, lưu tiến độ & tự chuyển tập.';
 
         var loader = searchQuery
-            ? (catId === 'hhkungfu' ? window.TVResolver.fetchHHKungfuFeed(1, searchQuery) : window.TVResolver.searchCatalog(searchQuery, 18))
+            ? (catId === 'hhkungfu'
+                ? window.TVResolver.fetchHHKungfuFeed(1, searchQuery)
+                : (catId === 'hhtm'
+                    ? window.TVResolver.fetchHhtmFeed(1, searchQuery)
+                    : window.TVResolver.searchCatalog(searchQuery, 18)))
             : window.TVResolver.fetchPortalFeed(catId, pg);
 
         loader.then(function (items) {
@@ -1688,9 +1709,10 @@
         wrap.innerHTML = '';
         var sites = window.TVStorage.getWebsites();
 
-        // Always pin built-in Kho Phim HLS & HHKungfu 3D shortcuts even if user deleted all custom websites
+        // Always pin built-in Kho Phim HLS, Hoạt Hình TM 4K (HHTM) & HHKungfu 3D shortcuts even if user deleted all custom websites
         var builtInPins = [
             { id: '__pin_portal_new__', name: 'Kho Phim Mới (HLS)', url: 'portal://phim-moi', icon: 'flame', color: '#E11D48' },
+            { id: '__pin_hhtm__', name: 'Hoạt Hình TM 4K (HHTM)', url: 'portal://hhtm', icon: 'play', color: '#10B981' },
             { id: '__pin_hhkungfu__', name: 'Hoạt Hình 3D (HHKungfu)', url: 'portal://hhkungfu', icon: 'star', color: '#F59E0B' }
         ];
         var combined = [];
@@ -1700,6 +1722,9 @@
             seenUrls[builtInPins[p].url.toLowerCase()] = true;
             if (builtInPins[p].url === 'portal://hhkungfu') {
                 seenUrls['https://hhkungfu.ee'] = true;
+            }
+            if (builtInPins[p].url === 'portal://hhtm') {
+                seenUrls['https://hhtm.shop'] = true;
             }
         }
         for (var s = 0; s < sites.length; s++) {
@@ -1747,6 +1772,10 @@
                 var hhkQ = decodeURIComponent(route.slice('search-hhkungfu/'.length));
                 if (insiteInputEl && document.activeElement !== insiteInputEl) insiteInputEl.value = hhkQ;
                 syncInSiteSearchContext('portal://hhkungfu');
+            } else if (route.indexOf('search-hhtm/') === 0) {
+                var hhtmQ = decodeURIComponent(route.slice('search-hhtm/'.length));
+                if (insiteInputEl && document.activeElement !== insiteInputEl) insiteInputEl.value = hhtmQ;
+                syncInSiteSearchContext('portal://hhtm');
             } else if (route.indexOf('search/') === 0) {
                 var portalQ = decodeURIComponent(route.slice(7));
                 if (insiteInputEl && document.activeElement !== insiteInputEl) insiteInputEl.value = portalQ;
@@ -1756,6 +1785,11 @@
                 if (document.activeElement !== urlInputEl) urlInputEl.value = 'https://hhkungfu.ee';
                 if (insiteInputEl && document.activeElement !== insiteInputEl) insiteInputEl.value = '';
                 syncInSiteSearchContext('portal://hhkungfu');
+            } else if (route === 'hhtm') {
+                activeExternalWebUrl = 'https://hhtm.shop';
+                if (document.activeElement !== urlInputEl) urlInputEl.value = 'https://hhtm.shop';
+                if (insiteInputEl && document.activeElement !== insiteInputEl) insiteInputEl.value = '';
+                syncInSiteSearchContext('portal://hhtm');
             } else {
                 if (document.activeElement !== urlInputEl) urlInputEl.value = '';
                 if (insiteInputEl && document.activeElement !== insiteInputEl) insiteInputEl.value = '';
@@ -1819,6 +1853,10 @@
             }
             if (route.indexOf('search-hhkungfu/') === 0) {
                 renderPortalCategoryView('hhkungfu', 1, decodeURIComponent(route.slice('search-hhkungfu/'.length)));
+                return;
+            }
+            if (route.indexOf('search-hhtm/') === 0) {
+                renderPortalCategoryView('hhtm', 1, decodeURIComponent(route.slice('search-hhtm/'.length)));
                 return;
             }
             if (route.indexOf('search/') === 0) {
@@ -1926,6 +1964,32 @@
                     window.TVResolver.fetchHHKungfuDetail(hhkRoute.movieSlug).then(function (detail) {
                         if (detail && detail.servers && detail.servers.length > 0) {
                             renderPortalMovieDetail(detail, hhkRoute.episodeNumber, '', clean);
+                        } else {
+                            openUrlViaLocalProxyOrGateway(clean, intent);
+                        }
+                    });
+                    return;
+                }
+            }
+        }
+
+        // 4b. HHTM (hhtm.shop) 4K Thuyết Minh & Vietsub Native TV Source Adapter (zero ads, direct 4K HLS & HD MP4!)
+        if (!isSiteSearchQueryUrl && forceMode !== 'proxy-web' && forceMode !== true && window.TVResolver && typeof window.TVResolver.parseHhtmUrl === 'function') {
+            var hhtmRoute = window.TVResolver.parseHhtmUrl(clean);
+            if (hhtmRoute) {
+                if (hhtmRoute.type === 'home') {
+                    syncInSiteSearchContext('portal://hhtm');
+                    renderPortalCategoryView('hhtm', 1, null);
+                    return;
+                }
+                if (hhtmRoute.type === 'movie' && hhtmRoute.movieSlug) {
+                    var hhtmSurface = showPortalSurface();
+                    if (hhtmSurface) {
+                        hhtmSurface.innerHTML = '<div class="empty-state-box">Đang tải trọn bộ tập phim <strong>Thuyết Minh &amp; Vietsub 4K (HHTM)</strong>...</div>';
+                    }
+                    window.TVResolver.fetchHhtmDetail(hhtmRoute.movieSlug, hhtmRoute.watchUrl).then(function (detail) {
+                        if (detail && detail.servers && detail.servers.length > 0) {
+                            renderPortalMovieDetail(detail, hhtmRoute.episodeNumber, hhtmRoute.preferAudio || 'thuyet-minh', clean);
                         } else {
                             openUrlViaLocalProxyOrGateway(clean, intent);
                         }

@@ -658,9 +658,9 @@ async function runAppEndToEndFlows() {
         assert.strictEqual(document.getElementById('browser-portal-surface').classList.contains('is-hidden'), false, 'Kho Phim surface must be visible');
         assert.strictEqual(document.getElementById('browser-iframe').classList.contains('is-hidden'), true, 'External iframe must hide when returning to Kho Phim');
 
-        // Even with 0 saved websites, #browser-quick-sites must still pin Kho Phim Mới (HLS) & Hoạt Hình 3D
+        // Even with 0 saved websites, #browser-quick-sites must still pin Kho Phim Mới (HLS), Hoạt Hình TM 4K (HHTM) & Hoạt Hình 3D (HHKungfu)
         var pinnedChips = document.querySelectorAll('#browser-quick-sites .chip-btn');
-        assert.strictEqual(pinnedChips.length, 2, 'Built-in Kho Phim HLS and Hoạt Hình 3D shortcuts must remain permanently pinned');
+        assert.strictEqual(pinnedChips.length, 3, 'Built-in Kho Phim HLS, HHTM Thuyết Minh 4K and HHKungfu 3D shortcuts must remain permanently pinned');
 
         // Clicking #btn-nav-portal from Home opens Kho Phim directly and highlights #btn-nav-portal
         document.querySelector('#top-nav [data-nav="home"]').click();

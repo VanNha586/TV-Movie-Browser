@@ -5,6 +5,7 @@
     var VSMOV_API_BASE = 'https://vsmov.com/api';
     var NGUONC_API_BASE = 'https://phim.nguonc.com/api';
     var HHKUNGFU_BASE = 'https://hhkungfu.ee';
+    var HHTM_BASE = 'https://hhtm.shop';
     var LOCAL_PROXY_BASE = 'http://127.0.0.1:8123';
 
     var proxyReady = false;
@@ -546,6 +547,516 @@
             });
     }
 
+    /* ==========================================================================
+       2B. HHTM 4K THUYẾT MINH & VIETSUB ADAPTER (hhtm.shop)
+       ========================================================================== */
+    function parseHhtmUrl(rawUrl) {
+        if (!rawUrl) return null;
+        var clean = String(rawUrl).trim();
+        if (!/^https?:\/\//i.test(clean) && /^(www\.)?hhtm\.[a-z]+(\/|$)/i.test(clean)) {
+            clean = 'https://' + clean;
+        }
+        var u = parseUrlSafe(clean);
+        if (!u || !/(^|\.)hhtm\.[a-z]+$/i.test(u.hostname)) {
+            return null;
+        }
+
+        var parts = u.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+        if (parts.length === 0) {
+            return { type: 'home', url: clean };
+        }
+
+        var nonMovieRoots = [
+            'moi-cap-nhat', 'hoat-hinh-3d', 'hoat-hinh-2d', 'hoat-hinh-4k',
+            'hoan-thanh', 'dang-chieu', 'phim-le', 'the-loai', 'quoc-gia',
+            'search', 'tim-kiem', 'login', 'register', 'ajax', 'livewire', 'user'
+        ];
+        var firstLower = parts[0].toLowerCase();
+        if (nonMovieRoots.indexOf(firstLower) !== -1) {
+            return { type: 'home', url: clean };
+        }
+
+        // Vietsub watch URL: /sever2/<movieSlug>/<epSlug>
+        if (firstLower === 'sever2' && parts.length >= 2) {
+            var vsSlug = parts[1].replace(/\.(html|htm)$/i, '');
+            var vsEpSlug = parts[2] ? parts[2].replace(/\.(html|htm)$/i, '') : '';
+            var vsEpNum = null;
+            if (vsEpSlug) {
+                var vm = vsEpSlug.match(/(?:tap|ep)-?0*(\d+)/i) || vsEpSlug.match(/^0*(\d+)$/);
+                if (vm) vsEpNum = parseInt(vm[1], 10);
+            }
+            return {
+                type: 'movie',
+                movieSlug: vsSlug,
+                episodeSlug: vsEpSlug,
+                episodeNumber: vsEpNum,
+                preferAudio: 'vietsub',
+                watchUrl: vsEpSlug ? (HHTM_BASE + '/sever2/' + vsSlug + '/' + vsEpSlug) : '',
+                url: clean
+            };
+        }
+
+        // Thuyết Minh watch URL: /<movieSlug>/<epSlug> (e.g. /pham-nhan-tu-tien/tap-203)
+        var tmSlug = parts[0].replace(/\.(html|htm)$/i, '');
+        var tmEpSlug = parts[1] ? parts[1].replace(/\.(html|htm)$/i, '') : '';
+        var tmEpNum = null;
+        if (tmEpSlug) {
+            var tm = tmEpSlug.match(/(?:tap|ep)-?0*(\d+)/i) || tmEpSlug.match(/^0*(\d+)$/);
+            if (tm) tmEpNum = parseInt(tm[1], 10);
+        }
+
+        return {
+            type: 'movie',
+            movieSlug: tmSlug,
+            episodeSlug: tmEpSlug,
+            episodeNumber: tmEpNum,
+            preferAudio: 'thuyet-minh',
+            watchUrl: tmEpSlug ? (HHTM_BASE + '/' + tmSlug + '/' + tmEpSlug) : '',
+            url: clean
+        };
+    }
+
+    function parseHhtmCatalogHtml(html) {
+        if (!html) return [];
+        var items = [];
+        var seen = {};
+        var parts = html.split(/<div\b[^>]*class=["'][^"']*\bflw-item\b[^"']*["'][^>]*>/i);
+
+        for (var i = 1; i < parts.length; i++) {
+            var chunk = parts[i].slice(0, 2600);
+            var linkMatch = chunk.match(/<a\b[^>]*href=["']https?:\/\/(?:www\.)?hhtm\.[a-z]+\/([^"'\s?#\/]+)["'][^>]*>/i);
+            if (!linkMatch || !linkMatch[1]) continue;
+            var slug = linkMatch[1].trim();
+            if (!slug || seen[slug] || /^(moi-cap-nhat|hoat-hinh|hoan-thanh|dang-chieu|phim-le|the-loai|search|login|sever2)$/i.test(slug)) {
+                continue;
+            }
+
+            var titleMatch = chunk.match(/class=["'][^"']*\bdynamic-name\b[^"']*["'][^>]*>([\s\S]*?)<\/a>/i) ||
+                chunk.match(/class=["'][^"']*\bfilm-poster-ahref\b[^"']*["'][^>]*title=["']([^"']+)["']/i) ||
+                chunk.match(/<h4>([\s\S]*?)<\/h4>/i);
+            var title = titleMatch ? stripHtml(titleMatch[1]).replace(/\s+Full$/i, '').trim() : slug;
+            if (!title) continue;
+
+            var imgMatch = chunk.match(/<img\b[^>]*\bdata-src=["']([^"']+)["']/i) ||
+                chunk.match(/<img\b[^>]*\bsrc=["']([^"']+)["']/i);
+            var poster = imgMatch ? decodeHtmlEntities(imgMatch[1]).trim() : '';
+            if (poster && !/^https?:\/\//i.test(poster)) {
+                poster = HHTM_BASE + '/' + poster.replace(/^\/+/, '');
+            }
+
+            var rateMatch = chunk.match(/class=["'][^"']*\btick-rate\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+            var epCurrent = rateMatch ? stripHtml(rateMatch[1]) : 'Thuyết Minh 4K';
+
+            var dubMatch = chunk.match(/class=["'][^"']*\btick-dub\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+            var dubRaw = dubMatch ? stripHtml(dubMatch[1]) : '';
+            var hasVs = /vs|vietsub/i.test(dubRaw);
+            var langBadge = hasVs ? 'Thuyết Minh + Vietsub' : 'Thuyết Minh';
+
+            seen[slug] = true;
+            items.push({
+                name: title,
+                originName: 'HHTM 4K',
+                slug: 'hhtm:' + slug,
+                rawSlug: slug,
+                year: '2026',
+                episodeCurrent: epCurrent || 'Mới cập nhật',
+                lang: langBadge,
+                quality: /4k/i.test(epCurrent + ' ' + dubRaw) ? '4K/FHD' : 'FHD',
+                poster: poster,
+                verticalPoster: poster,
+                source: 'hhtm'
+            });
+        }
+        return items;
+    }
+
+    function fetchHhtmFeed(page, searchQuery) {
+        var pg = page && page > 0 ? page : 1;
+        var q = String(searchQuery || '').trim();
+        var cacheKey = 'hhtm_feed:' + pg + ':' + q.toLowerCase();
+        var cached = getCachedValue(cacheKey);
+        if (cached) return Promise.resolve(cached);
+
+        var targetUrl = q
+            ? (HHTM_BASE + '/search?keysearch=' + encodeURIComponent(q))
+            : (HHTM_BASE + '/moi-cap-nhat?page=' + pg);
+
+        return smartFetchText(targetUrl, HHTM_BASE + '/')
+            .then(function (html) {
+                var list = parseHhtmCatalogHtml(html);
+                if (list.length > 0) {
+                    setCachedValue(cacheKey, list);
+                }
+                return list;
+            })
+            .catch(function () {
+                return [];
+            });
+    }
+
+    function cleanHhtmMovieTitle(rawTitle, fallbackSlug) {
+        var t = stripHtml(rawTitle || '');
+        if (!t) return fallbackSlug || 'Hoạt Hình Thuyết Minh';
+        t = t
+            .replace(/\s*\|\s*HHTM.*$/i, '')
+            .replace(/\s+(?:Full\s*)?Tập\s*\d+.*$/i, '')
+            .replace(/(?:Full)?\s*VietSub\s*Thuyết\s*Minh.*$/i, '')
+            .replace(/\s+Thuyết\s*Minh.*$/i, '')
+            .replace(/\s+Full$/i, '')
+            .trim();
+        return t || fallbackSlug || 'Hoạt Hình Thuyết Minh';
+    }
+
+    function parseHhtmWatchHtml(html, movieSlug) {
+        if (!html) return null;
+
+        var ogTitleMatch = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ||
+            html.match(/<title>([^<]+)<\/title>/i);
+        var cleanTitle = cleanHhtmMovieTitle(ogTitleMatch ? ogTitleMatch[1] : movieSlug, movieSlug);
+
+        var ogImgMatch = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
+        var poster = ogImgMatch ? decodeHtmlEntities(ogImgMatch[1]).trim() : '';
+
+        var ogDescMatch = html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i) ||
+            html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i);
+        var description = ogDescMatch
+            ? stripHtml(ogDescMatch[1]).replace(/^Xem phim[^:]{0,80}:\s*/i, '')
+            : 'Phim Hoạt Hình 3D Thuyết Minh & Vietsub chất lượng 4K/1080P trên HHTM.';
+
+        var anchorRegex = /<a\b[^>]*class=["'][^"']*\bep-item\b[^"']*["'][^>]*>/gi;
+        var seenTm = {};
+        var seenVs = {};
+        var rawTm = [];
+        var rawVs = [];
+        var m;
+
+        while ((m = anchorRegex.exec(html)) !== null) {
+            var tag = m[0];
+            var href = (tag.match(/\bhref=["']([^"']+)["']/i) || [])[1] || '';
+            if (!href) continue;
+            if (!/^https?:\/\//i.test(href)) {
+                href = HHTM_BASE + '/' + href.replace(/^\/+/, '');
+            }
+            var titleAttr = (tag.match(/\btitle=["']([^"']+)["']/i) || [])[1] || '';
+            var pathParts = href.replace(/^https?:\/\/[^\/]+\//i, '').replace(/\/+$/, '').split('/');
+            var isVietsubTab = pathParts[0] && pathParts[0].toLowerCase() === 'sever2';
+            var epSlug = pathParts[pathParts.length - 1] || '';
+            if (!epSlug) continue;
+
+            var numMatch = (titleAttr || epSlug).match(/0*(\d+)/);
+            var orderNum = numMatch ? parseInt(numMatch[1], 10) : null;
+            var cleanLabel = decodeHtmlEntities(titleAttr || epSlug).trim();
+            var epDisplayName = /^\d+$/.test(cleanLabel)
+                ? ('Tập ' + cleanLabel)
+                : (/^tập\b/i.test(cleanLabel) ? cleanLabel : ('Tập ' + cleanLabel));
+
+            var entry = {
+                href: href,
+                epSlug: epSlug,
+                name: epDisplayName,
+                orderNum: orderNum
+            };
+
+            if (isVietsubTab) {
+                if (!seenVs[epSlug]) {
+                    seenVs[epSlug] = true;
+                    rawVs.push(entry);
+                }
+            } else {
+                if (!seenTm[epSlug]) {
+                    seenTm[epSlug] = true;
+                    rawTm.push(entry);
+                }
+            }
+        }
+
+        if (rawTm.length === 0 && rawVs.length === 0) {
+            return null;
+        }
+
+        function sortHhtmEpisodesAscending(arr) {
+            // HHTM renders newest episode first (e.g. 203 -> 1); reversing first preserves exact order for specials/OVAs
+            var rev = arr.slice().reverse();
+            return rev
+                .map(function (it, idx) { return { it: it, idx: idx }; })
+                .sort(function (a, b) {
+                    if (a.it.orderNum !== null && b.it.orderNum !== null && a.it.orderNum !== b.it.orderNum) {
+                        return a.it.orderNum - b.it.orderNum;
+                    }
+                    return a.idx - b.idx;
+                })
+                .map(function (w) { return w.it; });
+        }
+
+        var sortedTm = sortHhtmEpisodesAscending(rawTm);
+        var sortedVs = sortHhtmEpisodesAscending(rawVs);
+        var servers = [];
+
+        if (sortedTm.length > 0) {
+            servers.push({
+                serverName: 'Thuyết Minh 4K / 1080P',
+                episodes: sortedTm.map(function (ep) {
+                    return {
+                        name: ep.name,
+                        slug: ep.epSlug,
+                        url: 'hhtm://play?url=' + encodeURIComponent(ep.href) + '&q=4k'
+                    };
+                })
+            });
+            servers.push({
+                serverName: 'Thuyết Minh HD Mượt (MP4)',
+                episodes: sortedTm.map(function (ep) {
+                    return {
+                        name: ep.name,
+                        slug: ep.epSlug,
+                        url: 'hhtm://play?url=' + encodeURIComponent(ep.href) + '&q=hd'
+                    };
+                })
+            });
+        }
+
+        if (sortedVs.length > 0) {
+            servers.push({
+                serverName: 'Vietsub 4K / 1080P',
+                episodes: sortedVs.map(function (ep) {
+                    return {
+                        name: ep.name,
+                        slug: ep.epSlug,
+                        url: 'hhtm://play?url=' + encodeURIComponent(ep.href) + '&q=4k'
+                    };
+                })
+            });
+        }
+
+        var primaryList = sortedTm.length > 0 ? sortedTm : sortedVs;
+        var latestEp = primaryList[primaryList.length - 1];
+        var langSummary = (sortedTm.length > 0 && sortedVs.length > 0)
+            ? 'Thuyết Minh + Vietsub'
+            : (sortedTm.length > 0 ? 'Thuyết Minh' : 'Vietsub');
+
+        return {
+            name: cleanTitle,
+            originName: 'HHTM 4K',
+            slug: 'hhtm:' + movieSlug,
+            year: '2026',
+            quality: '4K / 1080P',
+            lang: langSummary,
+            episodeCurrent: 'Mới nhất: ' + latestEp.name,
+            description: description,
+            poster: poster,
+            source: 'hhtm',
+            latestEpisodeNumber: latestEp.orderNum || primaryList.length,
+            servers: servers
+        };
+    }
+
+    function extractFirstHhtmWatchUrlFromOverview(overviewHtml, cleanSlug) {
+        if (!overviewHtml) return '';
+        var playBtnMatch = overviewHtml.match(/<a\b[^>]*href=["'](https?:\/\/(?:www\.)?hhtm\.[a-z]+\/(?:sever2\/)?[^"'\s?#]+)["'][^>]*class=["'][^"']*\bbtn-play\b/i) ||
+            overviewHtml.match(/<a\b[^>]*class=["'][^"']*\bbtn-play\b[^"']*["'][^>]*href=["'](https?:\/\/(?:www\.)?hhtm\.[a-z]+\/(?:sever2\/)?[^"'\s?#]+)["']/i);
+        if (playBtnMatch && playBtnMatch[1]) {
+            return playBtnMatch[1];
+        }
+        var epHrefRe = new RegExp('href=["\'](https?://(?:www\\.)?hhtm\\.[a-z]+/(?:sever2/)?' + cleanSlug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/[^"\'?#\\s]+)["\']', 'i');
+        var fallbackMatch = overviewHtml.match(epHrefRe);
+        return fallbackMatch ? fallbackMatch[1] : (HHTM_BASE + '/' + cleanSlug + '/tap-1');
+    }
+
+    function fetchHhtmDetail(movieSlug, optionalWatchUrl) {
+        var cleanSlug = String(movieSlug || '').replace(/^hhtm:/i, '').replace(/^\/+|\/+$/g, '');
+        if (!cleanSlug) return Promise.resolve(null);
+        var cacheKey = 'hhtm_detail:' + cleanSlug;
+        var cached = getCachedValue(cacheKey);
+        if (cached) return Promise.resolve(cached);
+
+        var entryUrl = (optionalWatchUrl && /^https?:\/\//i.test(optionalWatchUrl))
+            ? optionalWatchUrl
+            : (HHTM_BASE + '/' + cleanSlug);
+
+        return smartFetchText(entryUrl, HHTM_BASE + '/')
+            .then(function (html) {
+                var directParsed = parseHhtmWatchHtml(html, cleanSlug);
+                if (directParsed) {
+                    setCachedValue(cacheKey, directParsed);
+                    return directParsed;
+                }
+                var watchUrl = extractFirstHhtmWatchUrlFromOverview(html, cleanSlug);
+                if (!watchUrl || watchUrl === entryUrl) return null;
+                return smartFetchText(watchUrl, entryUrl).then(function (watchHtml) {
+                    var parsed = parseHhtmWatchHtml(watchHtml, cleanSlug);
+                    if (parsed) {
+                        setCachedValue(cacheKey, parsed);
+                    }
+                    return parsed;
+                });
+            })
+            .catch(function () {
+                return null;
+            });
+    }
+
+    function extractHhtmCheckLinks(watchHtml) {
+        var map = {};
+        if (!watchHtml) return map;
+        var re = /\$checkLink(\d+)\s*=\s*["']([^"']*)["']/g;
+        var m;
+        while ((m = re.exec(watchHtml)) !== null) {
+            var val = unescapeJsStringUrl(m[2]);
+            if (val && /^https?:\/\//i.test(val)) {
+                map[m[1]] = val;
+            }
+        }
+        var fboMatch = watchHtml.match(/source_fbo\s*:\s*\[\s*\{\s*["']file["']\s*:\s*["'](https?:\/\/[^"']+)["']/i);
+        if (fboMatch && fboMatch[1]) {
+            map['fbo'] = unescapeJsStringUrl(fboMatch[1]);
+        }
+        return map;
+    }
+
+    function resolveSingleHhtmPlayerCandidate(playerUrl) {
+        if (!playerUrl || !/^https?:\/\//i.test(playerUrl)) {
+            return Promise.resolve(null);
+        }
+        if (/\.(mp4|webm)(\?|#|$)/i.test(playerUrl)) {
+            return Promise.resolve({
+                kind: 'video',
+                url: playerUrl,
+                rawStreamUrl: playerUrl
+            });
+        }
+        var parsedPlayer = parseUrlSafe(playerUrl);
+        var playerOrigin = parsedPlayer ? (parsedPlayer.protocol + '//' + parsedPlayer.hostname) : HHTM_BASE;
+        var playerReferer = playerOrigin + '/';
+
+        return smartFetchText(playerUrl, HHTM_BASE + '/')
+            .then(function (body) {
+                if (!body) return null;
+                if (body.indexOf('#EXTM3U') !== -1) {
+                    return ensureProxyReady(false).then(function (isUp) {
+                        return {
+                            kind: 'video',
+                            url: isUp ? getHlsRelayUrl(playerUrl, HHTM_BASE + '/') : playerUrl,
+                            rawStreamUrl: playerUrl,
+                            referer: HHTM_BASE + '/'
+                        };
+                    });
+                }
+
+                // 1) HLS stream endpoint on streamrpt2.site: <div id="player" data-stream="https://.../stream">
+                var streamAttr = body.match(/\bdata-stream=["']([^"']+)["']/i);
+                if (streamAttr && streamAttr[1]) {
+                    var hlsStreamUrl = unescapeJsStringUrl(decodeHtmlEntities(streamAttr[1]));
+                    if (hlsStreamUrl && !/^https?:\/\//i.test(hlsStreamUrl)) {
+                        hlsStreamUrl = playerOrigin + '/' + hlsStreamUrl.replace(/^\/+/, '');
+                    }
+                    if (/^https?:\/\//i.test(hlsStreamUrl)) {
+                        return ensureProxyReady(false).then(function (isUp) {
+                            if (isUp) {
+                                return {
+                                    kind: 'video',
+                                    url: getHlsRelayUrl(hlsStreamUrl, playerReferer),
+                                    rawStreamUrl: hlsStreamUrl,
+                                    referer: playerReferer
+                                };
+                            }
+                            if (window.tizen) {
+                                return {
+                                    kind: 'video',
+                                    url: hlsStreamUrl,
+                                    rawStreamUrl: hlsStreamUrl,
+                                    referer: playerReferer
+                                };
+                            }
+                            return {
+                                kind: 'embed',
+                                url: playerUrl,
+                                rawEmbedUrl: playerUrl
+                            };
+                        });
+                    }
+                }
+
+                // 2) Progressive MP4 stream (play-fb-v8 -> fbcdn.net H.264 MP4): var cccc = "https://...mp4?..."
+                var mp4Match = body.match(/\bvar\s+cccc\s*=\s*["'](https?:\/\/[^"']+)["']/i) ||
+                    body.match(/["']file["']\s*:\s*["'](https?:\/\/[^"']+\.mp4[^"']*)["']/i);
+                if (mp4Match && mp4Match[1]) {
+                    var directMp4 = unescapeJsStringUrl(decodeHtmlEntities(mp4Match[1]));
+                    return {
+                        kind: 'video',
+                        url: directMp4,
+                        rawStreamUrl: directMp4
+                    };
+                }
+
+                // 3) Fallback signedMasterUrl or direct .m3u8 inside player HTML
+                var innerM3u8 = extractVsmovMasterM3u8(body);
+                if (innerM3u8) {
+                    return ensureProxyReady(false).then(function (isUp) {
+                        return {
+                            kind: 'video',
+                            url: isUp ? getHlsRelayUrl(innerM3u8, playerReferer) : innerM3u8,
+                            rawStreamUrl: innerM3u8,
+                            referer: playerReferer
+                        };
+                    });
+                }
+
+                return null;
+            })
+            .catch(function () {
+                return null;
+            });
+    }
+
+    function resolveHhtmEpisodeToTarget(watchPageUrl, preferQuality) {
+        var cleanWatch = String(watchPageUrl || '').trim();
+        if (!cleanWatch || !/^https?:\/\//i.test(cleanWatch)) {
+            return Promise.reject(new Error('Đường dẫn tập phim HHTM không hợp lệ'));
+        }
+
+        return smartFetchText(cleanWatch, HHTM_BASE + '/').then(function (watchHtml) {
+            var linkMap = extractHhtmCheckLinks(watchHtml);
+            // Server priority:
+            // '4k' mode: 4K (LINK4) -> 2K (LINK7) -> 1080+ (LINK3) -> 1080 (LINK2) -> LINK12 -> HD MP4 (LINK1) -> others
+            // 'hd' mode: HD MP4 (LINK1) -> fbo -> 1080 (LINK2) -> 1080+ (LINK3) -> 4K (LINK4) -> others
+            var order = preferQuality === 'hd'
+                ? ['1', 'fbo', '2', '3', '4', '7', '12', '5', '6', '8', '9', '10', '11']
+                : ['4', '7', '3', '2', '12', 'fbo', '1', '5', '6', '8', '9', '10', '11'];
+
+            var candidates = [];
+            var seenUrl = {};
+            for (var i = 0; i < order.length; i++) {
+                var u = linkMap[order[i]];
+                if (u && !seenUrl[u]) {
+                    seenUrl[u] = true;
+                    candidates.push(u);
+                }
+            }
+
+            if (candidates.length === 0) {
+                throw new Error('Không tìm thấy máy chủ phát cho tập phim HHTM này');
+            }
+
+            var idx = 0;
+            function tryNextCandidate() {
+                if (idx >= candidates.length) {
+                    return {
+                        kind: 'embed',
+                        url: candidates[0],
+                        rawEmbedUrl: candidates[0]
+                    };
+                }
+                var cand = candidates[idx++];
+                return resolveSingleHhtmPlayerCandidate(cand).then(function (resolved) {
+                    if (resolved && resolved.url) return resolved;
+                    return tryNextCandidate();
+                });
+            }
+
+            return tryNextCandidate();
+        });
+    }
+
     function unescapeJsStringUrl(raw) {
         if (!raw) return '';
         return String(raw)
@@ -707,6 +1218,22 @@
 
         if (/streamc\.xyz\//i.test(cleanRaw)) {
             return recoverLegacyStreamCTarget(cleanRaw, playbackContext);
+        }
+
+        if (cleanRaw.indexOf('hhtm://play?') === 0) {
+            var hhtmParams = parseQueryString(cleanRaw.slice('hhtm://play?'.length));
+            return resolveHhtmEpisodeToTarget(hhtmParams.url || '', hhtmParams.q || '4k');
+        }
+
+        var directHhtmRoute = parseHhtmUrl(cleanRaw);
+        if (directHhtmRoute && directHhtmRoute.type === 'movie' && directHhtmRoute.watchUrl) {
+            return resolveHhtmEpisodeToTarget(directHhtmRoute.watchUrl, '4k');
+        }
+
+        if (/^https?:\/\/[^\/]*streamrpt2\.site\//i.test(cleanRaw)) {
+            return resolveSingleHhtmPlayerCandidate(cleanRaw).then(function (res) {
+                return res || { kind: 'embed', url: cleanRaw, rawEmbedUrl: cleanRaw };
+            });
         }
 
         if (cleanRaw.indexOf('vsmov://play?') === 0) {
@@ -1068,8 +1595,8 @@
             };
         }
 
-        // 3. Explicit http://, https://, file://, hhkungfu://, vsmov:// URL without whitespace
-        if (/^(https?|file|hhkungfu|vsmov):\/\/\S+$/i.test(text)) {
+        // 3. Explicit http://, https://, file://, hhkungfu://, vsmov://, hhtm:// URL without whitespace
+        if (/^(https?|file|hhkungfu|vsmov|hhtm):\/\/\S+$/i.test(text)) {
             if (isGoogleSearchUrl(text)) {
                 var extractedGq = extractGoogleSearchQuery(text);
                 if (extractedGq) {
@@ -1169,6 +1696,9 @@
             if (/^portal:\/\/hhkungfu/i.test(site)) {
                 return 'portal://search-hhkungfu/' + encodeURIComponent(q);
             }
+            if (/^portal:\/\/hhtm/i.test(site)) {
+                return 'portal://search-hhtm/' + encodeURIComponent(q);
+            }
             return 'portal://search/' + encodeURIComponent(q);
         }
 
@@ -1185,6 +1715,9 @@
         }
         if (/(^|\.)hhkungfu\.[a-z]+$/i.test(host)) {
             return parsed.protocol + '//' + parsed.hostname + '/?s=' + enc;
+        }
+        if (/(^|\.)hhtm\.[a-z]+$/i.test(host)) {
+            return parsed.protocol + '//' + parsed.hostname + '/search?keysearch=' + enc;
         }
         if (/(^|\.)tv360\.vn$/i.test(host)) {
             return 'https://tv360.vn/tim-kiem?q=' + enc;
@@ -1256,6 +1789,8 @@
             preferAudio = 'long-tieng';
         } else if (/viet[\s-]*sub|(?:^|-)vs(?:-|$)/i.test(slug)) {
             preferAudio = 'vietsub';
+        } else if (isUrl && /(^|\.)hhtm\.[a-z]+$/i.test(hostname)) {
+            preferAudio = /\/sever2\//i.test(text) ? 'vietsub' : 'thuyet-minh';
         }
 
         var episodeNumber = null;
@@ -1387,26 +1922,28 @@
 
         return Promise.all([
             searchPhimApi(q, limit || 12),
+            fetchHhtmFeed(1, q),
             fetchHHKungfuFeed(1, q),
             searchVsmovCatalog(q)
         ]).then(function (results) {
             var listA = results[0] || [];
-            var listB = (results[1] || []).slice(0, 8);
-            var listC = results[2] || [];
-            var combined = listA.concat(listB);
-            var seenSlugs = {};
-            var seenNames = {};
-            for (var a = 0; a < combined.length; a++) {
-                var baseSlug = String(combined[a].slug || '').replace(/^(hhkungfu|vsmov|nguonc):/i, '');
-                if (baseSlug) seenSlugs[baseSlug] = combined[a];
-                var baseName = normalizeViFold(combined[a].name);
-                if (baseName) seenNames[baseName] = combined[a];
+            var listHhtm = (results[1] || []).slice(0, 8);
+            var listB = (results[2] || []).slice(0, 8);
+            var listC = results[3] || [];
+            var combined = listA.concat(listHhtm).concat(listB);
+            var seenPhimApiSlugs = {};
+            var seenPhimApiNames = {};
+            for (var a = 0; a < listA.length; a++) {
+                var baseSlug = String(listA[a].slug || '').replace(/^(hhkungfu|hhtm|vsmov|nguonc):/i, '');
+                if (baseSlug) seenPhimApiSlugs[baseSlug] = listA[a];
+                var baseName = normalizeViFold(listA[a].name);
+                if (baseName) seenPhimApiNames[baseName] = listA[a];
             }
             for (var c = 0; c < listC.length; c++) {
                 var vsItem = listC[c];
                 var vsRawSlug = vsItem.rawSlug || String(vsItem.slug || '').replace(/^vsmov:/i, '');
                 var vsFoldName = normalizeViFold(vsItem.name);
-                var existingMatch = (vsRawSlug && seenSlugs[vsRawSlug]) || (vsFoldName && seenNames[vsFoldName]);
+                var existingMatch = (vsRawSlug && seenPhimApiSlugs[vsRawSlug]) || (vsFoldName && seenPhimApiNames[vsFoldName]);
                 if (existingMatch) {
                     if (vsItem.lang && existingMatch.lang) {
                         if (existingMatch.lang.indexOf('Thuyết') === -1 && /thuyet\s*minh/i.test(normalizeViFold(vsItem.lang))) {
@@ -1440,6 +1977,9 @@
         var cat = category || 'phim-moi';
         if (cat === 'hhkungfu') {
             return fetchHHKungfuFeed(pg, '');
+        }
+        if (cat === 'hhtm') {
+            return fetchHhtmFeed(pg, '');
         }
         var cacheKey = 'portal_feed:' + cat + ':' + pg;
         var cached = getCachedValue(cacheKey);
@@ -1790,6 +2330,9 @@
         if (rawSlug.indexOf('hhkungfu:') === 0) {
             return fetchHHKungfuDetail(rawSlug);
         }
+        if (rawSlug.indexOf('hhtm:') === 0) {
+            return fetchHhtmDetail(rawSlug);
+        }
 
         var cleanSlug = rawSlug.replace(/^(vsmov|nguonc):/i, '');
         var cacheKey = 'phim_detail:' + rawSlug;
@@ -1964,7 +2507,7 @@
 
         var epIdx = targetEpisodeNumber
             ? findEpisodeIndexByNumber(mappedEpisodes, targetEpisodeNumber)
-            : (detail.source === 'hhkungfu' ? (mappedEpisodes.length - 1) : 0);
+            : ((detail.source === 'hhkungfu' || detail.source === 'hhtm') ? (mappedEpisodes.length - 1) : 0);
 
         return {
             movie: saved,
@@ -2031,6 +2574,11 @@
         parseHHKungfuMovieHtml: parseHHKungfuMovieHtml,
         fetchHHKungfuFeed: fetchHHKungfuFeed,
         fetchHHKungfuDetail: fetchHHKungfuDetail,
+        parseHhtmUrl: parseHhtmUrl,
+        parseHhtmCatalogHtml: parseHhtmCatalogHtml,
+        parseHhtmWatchHtml: parseHhtmWatchHtml,
+        fetchHhtmFeed: fetchHhtmFeed,
+        fetchHhtmDetail: fetchHhtmDetail,
         resolvePlayableTarget: resolvePlayableTarget,
         classifyOmniboxInput: classifyOmniboxInput,
         buildWebSearchRoute: buildWebSearchRoute,

@@ -549,12 +549,112 @@ async function runResolverAndStorageTests() {
     var resolvedDirect = await global.TVResolver.resolvePlayableTarget('https://cdn.example.com/movie/index.m3u8');
     assert.strictEqual(resolvedDirect.kind, 'video');
     assert.strictEqual(resolvedDirect.url, 'https://cdn.example.com/movie/index.m3u8');
+
+    // Test 11: HHTM (hhtm.shop) 4K Thuyết Minh & Vietsub Adapter — URL parser, catalog parser, 203-ep watch parser, 4K HLS & HD MP4 resolver
+    var hhtmTmRoute = global.TVResolver.parseHhtmUrl('https://hhtm.shop/pham-nhan-tu-tien/tap-203');
+    assert.strictEqual(hhtmTmRoute.type, 'movie');
+    assert.strictEqual(hhtmTmRoute.movieSlug, 'pham-nhan-tu-tien');
+    assert.strictEqual(hhtmTmRoute.episodeNumber, 203);
+    assert.strictEqual(hhtmTmRoute.preferAudio, 'thuyet-minh');
+    assert.strictEqual(hhtmTmRoute.watchUrl, 'https://hhtm.shop/pham-nhan-tu-tien/tap-203');
+
+    var hhtmVsRoute = global.TVResolver.parseHhtmUrl('https://hhtm.shop/sever2/pham-nhan-tu-tien/tap-203');
+    assert.strictEqual(hhtmVsRoute.preferAudio, 'vietsub');
+    assert.strictEqual(hhtmVsRoute.episodeNumber, 203);
+
+    var hhtmHomeRoute = global.TVResolver.parseHhtmUrl('https://hhtm.shop/moi-cap-nhat');
+    assert.strictEqual(hhtmHomeRoute.type, 'home');
+
+    var mockHhtmCatalog =
+        '<div class="flw-item"><div class="film-poster"><div class="tick tick-rate">203/... [4K]</div>' +
+        '<div class="tick ltr"><div class="tick-item tick-dub">4K TM-VS Full</div></div>' +
+        '<img data-src="https://hhtm.shop/storage/movies/pntt.jpg" alt="Phàm Nhân Tu Tiên">' +
+        '<a href="https://hhtm.shop/pham-nhan-tu-tien" class="film-poster-ahref" title="Phàm Nhân Tu Tiên Full"></a></div>' +
+        '<div class="film-detail"><h3 class="film-name"><a href="https://hhtm.shop/pham-nhan-tu-tien" class="dynamic-name">Phàm Nhân Tu Tiên Full</a></h3></div></div>';
+    var hhtmCards = global.TVResolver.parseHhtmCatalogHtml(mockHhtmCatalog);
+    assert.strictEqual(hhtmCards.length, 1);
+    assert.strictEqual(hhtmCards[0].name, 'Phàm Nhân Tu Tiên');
+    assert.strictEqual(hhtmCards[0].slug, 'hhtm:pham-nhan-tu-tien');
+    assert.strictEqual(hhtmCards[0].lang, 'Thuyết Minh + Vietsub');
+    assert.strictEqual(hhtmCards[0].quality, '4K/FHD');
+
+    var mockHhtmWatchHtml =
+        '<html><head>' +
+        '<meta property="og:title" content="Phàm Nhân Tu Tiên Full Tập 203 Thuyết Minh" />' +
+        '<meta property="og:image" content="https://hhtm.shop/storage/movies/pntt.jpg" />' +
+        '<meta property="og:description" content="Xem phim Phàm Nhân Tu Tiên Full Tập 203 Thuyết Minh: Khúc Hồn thành công kết đan!" />' +
+        '</head><body>' +
+        '<a class="ssl-item ep-item active" href="https://hhtm.shop/pham-nhan-tu-tien/tap-203" title="203">203</a>' +
+        '<a class="ssl-item ep-item" href="https://hhtm.shop/pham-nhan-tu-tien/tap-2" title="2">2</a>' +
+        '<a class="ssl-item ep-item" href="https://hhtm.shop/pham-nhan-tu-tien/tap-1" title="1">1</a>' +
+        '<a class="ssl-item ep-item" href="https://hhtm.shop/sever2/pham-nhan-tu-tien/tap-203" title="203">203</a>' +
+        '<a class="ssl-item ep-item" href="https://hhtm.shop/sever2/pham-nhan-tu-tien/tap-1" title="1">1</a>' +
+        '<script>' +
+        'var $checkLink1 = "https://scontent-sin2-10-xx.streamrpt2.site/play-fb-v8/play/29940943708822492";' +
+        'var $checkLink4 = "https://scontent-sin2-9-xx.streamrpt2.site/o2/v/t2/f2/m366/bf06f5f6.m3u8";' +
+        '</script></body></html>';
+
+    var hhtmDetail = global.TVResolver.parseHhtmWatchHtml(mockHhtmWatchHtml, 'pham-nhan-tu-tien');
+    assert.ok(hhtmDetail, 'parseHhtmWatchHtml must parse movie detail & servers');
+    assert.strictEqual(hhtmDetail.name, 'Phàm Nhân Tu Tiên');
+    assert.strictEqual(hhtmDetail.servers.length, 3, 'Must expose Thuyết Minh 4K/1080P, Thuyết Minh HD (MP4), and Vietsub 4K/1080P');
+    assert.strictEqual(hhtmDetail.servers[0].episodes[0].name, 'Tập 1', 'Descending episodes must sort ascending for Auto-Next');
+    assert.strictEqual(hhtmDetail.servers[0].episodes[2].name, 'Tập 203');
+    assert.strictEqual(global.TVResolver.pickBestServerIndex(hhtmDetail.servers, 'thuyet-minh'), 0);
+    assert.strictEqual(global.TVResolver.pickBestServerIndex(hhtmDetail.servers, 'vietsub'), 2);
+
+    mockFetchHandler = function (url) {
+        if (url.indexOf('/health') !== -1) {
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                json: function () { return Promise.resolve({ status: 'ok' }); }
+            });
+        }
+        if (url.indexOf('pham-nhan-tu-tien%2Ftap-203') !== -1) {
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                text: function () { return Promise.resolve(mockHhtmWatchHtml); }
+            });
+        }
+        if (url.indexOf('bf06f5f6.m3u8') !== -1) {
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                text: function () {
+                    return Promise.resolve('<html><body><div id="player" data-stream="https://scontent-sin2-9-xx.streamrpt2.site/o2/v/t2/f2/m366/bf06f5f6.m3u8/stream" data-hash="99910"></div></body></html>');
+                }
+            });
+        }
+        if (url.indexOf('play-fb-v8') !== -1) {
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                text: function () {
+                    return Promise.resolve('<html><body><script>var cccc = "https://scontent-sin2-3.xx.fbcdn.net/o1/v/t2/pntt203.mp4?tag=720p";</script></body></html>');
+                }
+            });
+        }
+        return Promise.reject(new Error('Unexpected fetch in HHTM test: ' + url));
+    };
+
+    var hhtm4kTarget = await global.TVResolver.resolvePlayableTarget('https://hhtm.shop/pham-nhan-tu-tien/tap-203');
+    assert.strictEqual(hhtm4kTarget.kind, 'video');
+    assert.ok(
+        hhtm4kTarget.url.indexOf('http://127.0.0.1:8123/hls.m3u8?url=https%3A%2F%2Fscontent-sin2-9-xx.streamrpt2.site%2Fo2%2Fv%2Ft2%2Ff2%2Fm366%2Fbf06f5f6.m3u8%2Fstream') === 0,
+        'Direct https://hhtm.shop/pham-nhan-tu-tien/tap-203 URL must resolve straight to 4K HLS video stream via /hls.m3u8'
+    );
+
+    var hhtmHdMp4Target = await global.TVResolver.resolvePlayableTarget(hhtmDetail.servers[1].episodes[2].url);
+    assert.strictEqual(hhtmHdMp4Target.kind, 'video');
+    assert.strictEqual(hhtmHdMp4Target.url, 'https://scontent-sin2-3.xx.fbcdn.net/o1/v/t2/pntt203.mp4?tag=720p');
 }
 
 (async function main() {
     await runProxyServiceTests();
     await runResolverAndStorageTests();
-    console.log('ALL 10 HYBRID PROXY + HHKUNGFU 3D ADAPTER TESTS PASSED!');
+    console.log('ALL 11 HYBRID PROXY + HHKUNGFU + HHTM 4K THUYẾT MINH TESTS PASSED!');
 })().catch(function (err) {
     console.error('TEST FAILED:', err);
     process.exit(1);
