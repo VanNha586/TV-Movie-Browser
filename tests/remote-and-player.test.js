@@ -821,7 +821,7 @@ async function runRemoteAndPlayerTests() {
     var uaCall = avCalls.find(function (c) { return c.fn === 'setStreamingProperty' && c.prop === 'USER_AGENT'; });
     assert.ok(uaCall && uaCall.val.indexOf('Tizen') !== -1, 'AVPlay must set valid USER_AGENT streaming property');
     var autoAdaptCall = avCalls.find(function (c) { return c.fn === 'setStreamingProperty' && c.prop === 'ADAPTIVE_INFO'; });
-    assert.ok(autoAdaptCall && autoAdaptCall.val.indexOf('STARTBITRATE=AVERAGE') !== -1, 'AVPlay auto mode must set STARTBITRATE=AVERAGE');
+    assert.ok(autoAdaptCall && autoAdaptCall.val.indexOf('STARTBITRATE=LOWEST') !== -1, 'AVPlay auto mode must start at the lowest adaptive bitrate to reduce initial buffering');
     var autoBufCalls = avCalls.filter(function (c) { return c.fn === 'setBufferingParam'; });
     assert.strictEqual(autoBufCalls.length, 2, 'AVPlay auto mode must configure anti-stutter buffering params');
     assert.ok(autoBufCalls[0].args[2] >= 8 && autoBufCalls[1].args[2] >= 8, 'AVPlay anti-stutter buffer must be >= 8 seconds');
