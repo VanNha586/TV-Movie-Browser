@@ -1,20 +1,20 @@
 {
-  "version": "1.3.5",
-  "buildId": "1.3.5-b6d26a6e",
-  "fingerprint": "b6d26a6e",
-  "releasedAt": "2026-12-08T10:16:18.186Z",
-  "notes": "feat(player): add 720p Wi-Fi Saver mode to eliminate stutter on weak Wi-Fi (v1.3.4)",
+  "version": "1.3.6",
+  "buildId": "1.3.6-30958603",
+  "fingerprint": "30958603",
+  "releasedAt": "2026-12-09T12:43:08.505Z",
+  "notes": "fix(tizen): eliminate ProxyService spam, 403 demo posters & video playback stutter/lag (v1.3.6)",
   "hasBundle": false,
   "fileHashes": {
-    "index.html": "ab70a335",
-    "css/style.css": "a4cf22ae",
-    "js/ota.js": "6ef98e29",
-    "js/storage.js": "77deb4e0",
+    "index.html": "5cf4792d",
+    "css/style.css": "1774ae79",
+    "js/ota.js": "1c4ed2fb",
+    "js/storage.js": "f124df86",
     "js/remote.js": "05a17051",
-    "js/resolver.js": "dcf7d9d9",
+    "js/resolver.js": "ffadf9c5",
     "js/google-auth.js": "62ce98ff",
-    "js/player.js": "7cbc0961",
-    "js/app.js": "101155d9",
+    "js/player.js": "1ea2a13e",
+    "js/app.js": "341baa6f",
     "service/proxy-service.js": "4ad9b24e"
   }
 }

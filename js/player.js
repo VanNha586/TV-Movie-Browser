@@ -2,6 +2,7 @@
     'use strict';
 
     var SPEEDS = [1.0, 1.25, 1.5, 2.0];
+    var TV_USER_AGENT = 'Mozilla/5.0 (SMART-TV; LINUX; Tizen 8.0) AppleWebKit/537.36 (KHTML, like Gecko) 108.0.5359.1/8.0 TV Safari/537.36';
     var ENGINE_MODES = ['auto', 'avplay', 'web'];
     var ENGINE_LABELS = {
         auto: 'Giải mã: Auto',
@@ -45,6 +46,7 @@
     var speedIndex = 0;
     var avSuspendedByHide = false;
     var lastRenderedTimelineSec = -1;
+    var lastSavedProgressSec = -1;
 
     // Debounced fast-seek state (prevents flooding AVPlay / HLS decoder on remote key hold)
     var seekDebounceTimer = null;
@@ -346,6 +348,7 @@
         var cur = getCurrentTimeSec();
         var dur = getDurationSec();
         if (cur < 2 && dur === 0) return;
+        lastSavedProgressSec = Math.floor(cur || 0);
 
         window.TVStorage.updatePlaybackProgress({
             movieId: session.movie ? session.movie.id : 'direct_stream',
@@ -511,6 +514,13 @@
                 fit === 'cover' ? 'PLAYER_DISPLAY_MODE_FULL_SCREEN' : 'PLAYER_DISPLAY_MODE_LETTER_BOX'
             );
 
+            var targetRef = session.resolvedTarget && session.resolvedTarget.referer;
+            if (targetRef) {
+                try {
+                    window.webapis.avplay.setStreamingProperty('CUSTOM_HEADER', 'Referer:' + targetRef + '\r\nUser-Agent:' + TV_USER_AGENT);
+                } catch (e) {}
+            }
+
             var qPref = getQualityPref();
             if (qPref === '720p') {
                 try {
@@ -522,7 +532,19 @@
                 } catch (e) {}
             } else if (qPref === '1080p') {
                 try {
-                    window.webapis.avplay.setStreamingProperty('ADAPTIVE_INFO', 'BITRATES=0~5200000');
+                    window.webapis.avplay.setStreamingProperty('ADAPTIVE_INFO', 'BITRATES=0~5200000|STARTBITRATE=AVERAGE');
+                } catch (e) {}
+                try {
+                    window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', 4);
+                    window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', 6);
+                } catch (e) {}
+            } else {
+                try {
+                    window.webapis.avplay.setStreamingProperty('ADAPTIVE_INFO', 'STARTBITRATE=AVERAGE');
+                } catch (e) {}
+                try {
+                    window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', 3);
+                    window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', 5);
                 } catch (e) {}
             }
 
@@ -645,17 +667,22 @@
             var hlsConfig = {
                 enableWorker: false,
                 lowLatencyMode: false,
-                backBufferLength: 30,
-                maxBufferLength: qPref === '720p' ? 45 : 30
+                capLevelToPlayerSize: true,
+                backBufferLength: 10,
+                maxBufferLength: qPref === '720p' ? 45 : 24,
+                maxMaxBufferLength: qPref === '720p' ? 90 : 45,
+                maxBufferSize: qPref === '720p' ? (24 * 1000 * 1000) : (32 * 1000 * 1000),
+                maxBufferHole: 0.5,
+                nudgeOffset: 0.2,
+                nudgeMaxRetry: 5,
+                abrEwmaDefaultEstimate: qPref === '720p' ? 1400000 : 2500000,
+                abrBandWidthFactor: qPref === '720p' ? 0.75 : 0.85,
+                fragLoadingTimeOut: qPref === '720p' ? 28000 : 20000,
+                fragLoadingMaxRetry: qPref === '720p' ? 6 : 4,
+                manifestLoadingMaxRetry: 4
             };
             if (qPref === '720p') {
                 hlsConfig.startLevel = 0;
-                hlsConfig.abrEwmaDefaultEstimate = 1400000;
-                hlsConfig.abrBandWidthFactor = 0.75;
-                hlsConfig.maxMaxBufferLength = 90;
-                hlsConfig.fragLoadingTimeOut = 28000;
-                hlsConfig.fragLoadingMaxRetry = 6;
-                hlsConfig.manifestLoadingMaxRetry = 4;
             }
             hlsInstance = new window.Hls(hlsConfig);
             hlsInstance.loadSource(url);
@@ -735,6 +762,7 @@
         cancelAutoNext();
         clearPendingSeek();
         lastRenderedTimelineSec = -1;
+        lastSavedProgressSec = -1;
         hideStreamError();
         spinnerEl.classList.remove('is-hidden');
 
@@ -827,7 +855,12 @@
         if (activeMode === 'embed') {
             sendEmbedCommand('togglePlay');
             embedPaused = !embedPaused;
-            if (embedPaused) persistCurrentPosition(true);
+            if (embedPaused) {
+                persistCurrentPosition(true);
+                if (window.TVStorage && typeof window.TVStorage.flushPendingPersist === 'function') {
+                    window.TVStorage.flushPendingPersist();
+                }
+            }
             showHud(embedPaused ? '❚❚ Tạm dừng' : '▶ Phát');
             syncControlsUI();
             showOsd();
@@ -841,6 +874,9 @@
                     avPaused = true;
                     setTvScreenSaver(false);
                     persistCurrentPosition(true);
+                    if (window.TVStorage && typeof window.TVStorage.flushPendingPersist === 'function') {
+                        window.TVStorage.flushPendingPersist();
+                    }
                     showHud('❚❚ Tạm dừng');
                 } else if (st === 'PAUSED' || st === 'READY') {
                     window.webapis.avplay.play();
@@ -862,6 +898,9 @@
         } else {
             videoEl.pause();
             persistCurrentPosition(true);
+            if (window.TVStorage && typeof window.TVStorage.flushPendingPersist === 'function') {
+                window.TVStorage.flushPendingPersist();
+            }
             showHud('❚❚ Tạm dừng');
         }
         syncControlsUI();
@@ -1025,6 +1064,9 @@
             return false;
         }
         persistCurrentPosition(true);
+        if (window.TVStorage && typeof window.TVStorage.flushPendingPersist === 'function') {
+            window.TVStorage.flushPendingPersist();
+        }
         session.episodeIndex = newIndex;
         closeEpisodeDrawer();
         loadCurrentEpisode(0);
@@ -1126,6 +1168,9 @@
                 position: endDur,
                 duration: endDur
             }, true);
+            if (window.TVStorage && typeof window.TVStorage.flushPendingPersist === 'function') {
+                window.TVStorage.flushPendingPersist();
+            }
         }
         syncControlsUI();
         showOsd(true);
@@ -1170,6 +1215,7 @@
                     spinnerEl.classList.add('is-hidden');
                     embedCurrentSec = d.currentTime || 0;
                     if (d.duration > 0) embedDurationSec = d.duration;
+                    var prevEmbedPaused = embedPaused;
                     embedPaused = !!d.paused;
                     if (!session.hasAppliedResume && session.resumeTargetSec > 5 && embedDurationSec > 0) {
                         session.hasAppliedResume = true;
@@ -1179,7 +1225,9 @@
                         }
                     }
                     updateTimelineUI();
-                    syncControlsUI();
+                    if (prevEmbedPaused !== embedPaused || isOsdVisible()) {
+                        syncControlsUI();
+                    }
                 } else if (d.type === 'tv-embed-ended') {
                     handleVideoEnded();
                 }
@@ -1420,6 +1468,9 @@
                 if (!isOpen) return;
                 if (document.hidden) {
                     persistCurrentPosition(true);
+                    if (window.TVStorage && typeof window.TVStorage.flushPendingPersist === 'function') {
+                        window.TVStorage.flushPendingPersist();
+                    }
                     setTvScreenSaver(false);
                     if (activeMode === 'avplay' && canUseAvPlay()) {
                         avSuspendedByHide = true;
@@ -1488,15 +1539,19 @@
         _mountOverlay: function () {
             isOpen = true;
             speedIndex = 0;
+            document.documentElement.classList.add('player-open');
             overlayEl.classList.remove('is-hidden');
             window.TVRemote.pushScope('video-player', overlayEl);
 
             clearInterval(saveInterval);
             saveInterval = setInterval(function () {
                 if (isOpen && !isCurrentlyPaused()) {
-                    persistCurrentPosition(true);
+                    var curSec = Math.floor(getCurrentTimeSec() || 0);
+                    if (Math.abs(curSec - lastSavedProgressSec) >= 2) {
+                        persistCurrentPosition(true);
+                    }
                 }
-            }, 8000);
+            }, 15000);
         },
 
         close: function () {
@@ -1508,6 +1563,10 @@
             clearPendingSeek();
             setTvScreenSaver(false);
             persistCurrentPosition(false);
+            if (window.TVStorage && typeof window.TVStorage.flushPendingPersist === 'function') {
+                window.TVStorage.flushPendingPersist();
+            }
+            lastSavedProgressSec = -1;
             cancelAutoNext();
             closeEpisodeDrawer();
             hideStreamError();
@@ -1519,6 +1578,7 @@
             stopAndRemoveAvPlay();
 
             isOpen = false;
+            document.documentElement.classList.remove('player-open');
             overlayEl.classList.add('is-hidden');
             if (window.TVRemote.hasScope('video-player')) {
                 window.TVRemote.popScope('video-player');

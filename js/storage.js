@@ -44,6 +44,8 @@
     }
 
     var LS_KEY = 'tv_movie_browser_state_v1';
+    var LS_PROGRESS_FAST_KEY = 'tv_movie_browser_progress_fast_v1';
+    var DEFERRED_PERSIST_MS = 60000;
     var IDB_NAME = 'TVMovieBrowserDB';
     var IDB_VERSION = 1;
     var IDB_STORE = 'app_state';
@@ -160,7 +162,7 @@
                 {
                     id: m1Id,
                     title: 'Sintel: Chiến Binh Rồng (Demo HD)',
-                    poster: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/images/Sintel.jpg',
+                    poster: '',
                     backdropColor: '#9F1239',
                     category: 'Phiêu lưu • Giả tưởng • 4K Demo',
                     year: '2024',
@@ -189,7 +191,7 @@
                 {
                     id: m2Id,
                     title: 'Tears of Steel: Kỷ Nguyên Thép',
-                    poster: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/images/TearsOfSteel.jpg',
+                    poster: '',
                     backdropColor: '#1D4ED8',
                     category: 'Khoa học viễn tưởng • Hành động',
                     year: '2025',
@@ -213,7 +215,7 @@
                 {
                     id: m3Id,
                     title: 'Big Buck Bunny: Khu Rừng Kỳ Diệu',
-                    poster: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/images/BigBuckBunny.jpg',
+                    poster: '',
                     backdropColor: '#047857',
                     category: 'Hoạt hình • Gia đình',
                     year: '2024',
@@ -268,7 +270,7 @@
                     id: 'hist_demo_1',
                     movieId: m1Id,
                     movieTitle: 'Sintel: Chiến Binh Rồng (Demo HD)',
-                    poster: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/images/Sintel.jpg',
+                    poster: '',
                     backdropColor: '#9F1239',
                     episodeId: m1Ep1,
                     episodeName: 'Tập 1',
@@ -283,7 +285,7 @@
                     id: 'hist_demo_2',
                     movieId: m2Id,
                     movieTitle: 'Tears of Steel: Kỷ Nguyên Thép',
-                    poster: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/images/TearsOfSteel.jpg',
+                    poster: '',
                     backdropColor: '#1D4ED8',
                     episodeId: m2Ep1,
                     episodeName: 'Tập 1',
@@ -302,6 +304,8 @@
     var dbInstance = null;
     var listeners = [];
     var idbDebounceTimer = null;
+    var deferredPersistTimer = null;
+    var hasPendingDeferredPersist = false;
     var lastLocalStorageOk = true;
     var lastStorageBytes = 0;
 
@@ -437,19 +441,156 @@
             mergedSettings.videoQuality = 'auto';
         }
 
+        var brokenDemoPosterRe = /^https?:\/\/commondatastorage\.googleapis\.com\/gtv-videos-bucket\/sample\/images\//i;
+        var cleanMovies = (Array.isArray(candidate.movies) ? candidate.movies : base.movies).map(function (m) {
+            if (m && brokenDemoPosterRe.test(String(m.poster || ''))) {
+                return Object.assign({}, m, { poster: '' });
+            }
+            return m;
+        });
+        var cleanHistory = (Array.isArray(candidate.history) ? candidate.history : []).map(function (h) {
+            if (h && brokenDemoPosterRe.test(String(h.poster || ''))) {
+                return Object.assign({}, h, { poster: '' });
+            }
+            return h;
+        });
+
         return {
             version: 3,
             updatedAt: candidate.updatedAt || Date.now(),
             settings: mergedSettings,
             browserState: bState,
             websites: websites,
-            movies: Array.isArray(candidate.movies) ? candidate.movies : base.movies,
+            movies: cleanMovies,
             progress: (candidate.progress && typeof candidate.progress === 'object') ? candidate.progress : {},
-            history: Array.isArray(candidate.history) ? candidate.history : []
+            history: cleanHistory
         };
     }
 
+    function writeFastProgressCheckpoint(entry) {
+        try {
+            if (!window.localStorage || !entry) return;
+            window.localStorage.setItem(LS_PROGRESS_FAST_KEY, JSON.stringify({
+                movieId: entry.movieId,
+                movieTitle: entry.movieTitle,
+                poster: entry.poster,
+                backdropColor: entry.backdropColor,
+                episodeId: entry.episodeId,
+                episodeName: entry.episodeName,
+                episodeIndex: entry.episodeIndex,
+                videoUrl: entry.videoUrl,
+                position: entry.position,
+                duration: entry.duration,
+                percent: entry.percent,
+                watchedAt: entry.watchedAt
+            }));
+        } catch (err) {}
+    }
+
+    function readFastProgressCheckpoint() {
+        try {
+            if (!window.localStorage) return null;
+            var raw = window.localStorage.getItem(LS_PROGRESS_FAST_KEY);
+            if (!raw) return null;
+            var parsed = JSON.parse(raw);
+            return (parsed && typeof parsed === 'object' && parsed.movieId && parsed.videoUrl) ? parsed : null;
+        } catch (err) {
+            return null;
+        }
+    }
+
+    function clearFastProgressCheckpoint() {
+        try {
+            if (!window.localStorage) return;
+            if (typeof window.localStorage.removeItem === 'function') {
+                window.localStorage.removeItem(LS_PROGRESS_FAST_KEY);
+            } else {
+                window.localStorage.setItem(LS_PROGRESS_FAST_KEY, '');
+            }
+        } catch (err) {}
+    }
+
+    function applyProgressCheckpointToState(cp) {
+        if (!state || !cp || !cp.movieId || !cp.videoUrl) return false;
+        var movieId = cp.movieId;
+        var episodeId = cp.episodeId || ('direct_' + encodeURIComponent(cp.videoUrl).slice(-32));
+        var pos = Math.max(0, Math.floor(cp.position || 0));
+        var dur = Math.max(0, Math.floor(cp.duration || 0));
+        var pct = dur > 0 ? Math.min(100, Math.round((pos / dur) * 100)) : (cp.percent || 0);
+        var watchedAt = cp.watchedAt || Date.now();
+
+        if (!state.progress[movieId]) {
+            state.progress[movieId] = { episodes: {} };
+        }
+        state.progress[movieId].currentEpisodeId = episodeId;
+        state.progress[movieId].currentEpisodeIndex = cp.episodeIndex || 0;
+        state.progress[movieId].lastWatchedAt = watchedAt;
+        if (!state.progress[movieId].episodes) {
+            state.progress[movieId].episodes = {};
+        }
+        state.progress[movieId].episodes[episodeId] = {
+            position: pos,
+            duration: dur,
+            percent: pct,
+            updatedAt: watchedAt
+        };
+
+        state.history = (state.history || []).filter(function (h) {
+            if (movieId !== 'direct_stream') {
+                return h.movieId !== movieId;
+            }
+            return h.videoUrl !== cp.videoUrl;
+        });
+        state.history.unshift({
+            id: uid('hist'),
+            movieId: movieId,
+            movieTitle: cp.movieTitle || 'Video Trực Tuyến',
+            poster: cp.poster || '',
+            backdropColor: cp.backdropColor || '#9F1239',
+            episodeId: episodeId,
+            episodeName: cp.episodeName || 'Video trực tiếp',
+            episodeIndex: cp.episodeIndex || 0,
+            videoUrl: cp.videoUrl,
+            position: pos,
+            duration: dur,
+            percent: pct,
+            watchedAt: watchedAt
+        });
+        if (state.history.length > 40) {
+            state.history = state.history.slice(0, 40);
+        }
+        state.updatedAt = watchedAt;
+        return true;
+    }
+
+    function flushPendingPersist() {
+        if (deferredPersistTimer) {
+            clearTimeout(deferredPersistTimer);
+            deferredPersistTimer = null;
+        }
+        if (!hasPendingDeferredPersist || !state) return false;
+        hasPendingDeferredPersist = false;
+        state.updatedAt = Date.now();
+        writeToLocalStorage(state);
+        writeToIndexedDB(state, true);
+        clearFastProgressCheckpoint();
+        return true;
+    }
+
+    function scheduleDeferredPersist() {
+        hasPendingDeferredPersist = true;
+        if (!deferredPersistTimer) {
+            deferredPersistTimer = setTimeout(flushPendingPersist, DEFERRED_PERSIST_MS);
+        }
+    }
+
     function persist(silent) {
+        if (deferredPersistTimer) {
+            clearTimeout(deferredPersistTimer);
+            deferredPersistTimer = null;
+        }
+        hasPendingDeferredPersist = false;
+        clearFastProgressCheckpoint();
         state.updatedAt = Date.now();
         writeToLocalStorage(state);
         writeToIndexedDB(state, !!silent);
@@ -482,11 +623,19 @@
             return openIndexedDB().then(function (db) {
                 return readFromIndexedDB(db);
             }).then(function (idbData) {
+                var needsPersist = false;
                 if (idbData && idbData.updatedAt && (!lsData || idbData.updatedAt > state.updatedAt)) {
                     state = sanitizeState(idbData);
                     writeToLocalStorage(state);
                 } else {
                     writeToIndexedDB(state);
+                }
+                var fastCp = readFastProgressCheckpoint();
+                if (fastCp && fastCp.watchedAt && fastCp.watchedAt > (state.updatedAt || 0)) {
+                    needsPersist = applyProgressCheckpointToState(fastCp);
+                }
+                if (needsPersist) {
+                    persist(true);
                 }
                 return state;
             });
@@ -860,7 +1009,7 @@
                 return h.videoUrl !== info.videoUrl;
             });
 
-            state.history.unshift({
+            var histEntry = {
                 id: uid('hist'),
                 movieId: movieId,
                 movieTitle: info.movieTitle || 'Video Trực Tuyến',
@@ -874,13 +1023,20 @@
                 duration: dur,
                 percent: pct,
                 watchedAt: now
-            });
+            };
+            state.history.unshift(histEntry);
 
             if (state.history.length > 40) {
                 state.history = state.history.slice(0, 40);
             }
 
-            persist(!!silent);
+            if (silent) {
+                state.updatedAt = now;
+                writeFastProgressCheckpoint(histEntry);
+                scheduleDeferredPersist();
+            } else {
+                persist(false);
+            }
         },
 
         getHistory: function () {
@@ -935,7 +1091,9 @@
             state = getDefaultState();
             persist();
             return state;
-        }
+        },
+
+        flushPendingPersist: flushPendingPersist
     };
 
     window.TVStorage = TVStorage;

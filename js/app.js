@@ -1680,9 +1680,6 @@
 
         var retryProxyBtn = document.getElementById('btn-gw-retry-proxy');
         retryProxyBtn.addEventListener('click', function () {
-            if (window.TVResolver && window.TVResolver.launchTizenBackgroundService) {
-                window.TVResolver.launchTizenBackgroundService();
-            }
             window.TVResolver.ensureProxyReady(true).then(function (ok) {
                 if (ok) {
                     navigateBrowserTo(url, false, 'proxy-web');
@@ -3870,7 +3867,6 @@
         document.getElementById('set-refresh-cache').addEventListener('click', function () {
             if (window.TVResolver) {
                 if (window.TVResolver.clearCache) window.TVResolver.clearCache();
-                if (window.TVResolver.launchTizenBackgroundService) window.TVResolver.launchTizenBackgroundService();
                 window.TVResolver.ensureProxyReady(true).then(function (ok) {
                     renderSettingsView();
                     window.TVRemote.refreshFocus();
@@ -3893,6 +3889,9 @@
        11. BOOTSTRAP & EVENT WIRING
        ========================================================================== */
     function updateClock() {
+        if (window.TVPlayer && typeof window.TVPlayer.isOpen === 'function' && window.TVPlayer.isOpen()) {
+            return;
+        }
         var now = new Date();
         var hh = now.getHours();
         var mm = now.getMinutes();
@@ -4306,8 +4305,7 @@
             }
         }, true);
 
-        if (window.TVResolver && typeof window.TVResolver.launchTizenBackgroundService === 'function') {
-            window.TVResolver.launchTizenBackgroundService();
+        if (window.TVResolver && typeof window.TVResolver.ensureProxyReady === 'function') {
             window.TVResolver.ensureProxyReady(true);
         }
 

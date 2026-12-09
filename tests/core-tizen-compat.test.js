@@ -82,7 +82,8 @@ async function testTizen3CompatAndResilience() {
             setItem: function (k, v) {
                 if (throwQuota) throw new Error('QuotaExceededError');
                 storageMap[k] = String(v);
-            }
+            },
+            removeItem: function (k) { delete storageMap[k]; }
         };
         global.indexedDB = null;
         global.fetch = function (url, opts) {
@@ -195,6 +196,82 @@ async function testTizen3CompatAndResilience() {
         throwQuota = true;
         global.TVStorage.updateSettings({ seekStep: 15 }, true);
         assert.strictEqual(global.TVStorage.getDiagnostics().localStorageOk, false, 'Diagnostics should report localStorage quota issue without throwing');
+
+        // 5. Proxy negative-caching cooldown (prevents ERR_CONNECTION_REFUSED spam on Tizen when ProxyService is down)
+        throwQuota = false;
+        var healthPingCount = 0;
+        mockNav.onLine = true;
+        mockFetch = function (url) {
+            if (url.indexOf('/health') !== -1) {
+                healthPingCount++;
+                return Promise.reject(new Error('ERR_CONNECTION_REFUSED'));
+            }
+            return Promise.reject(new Error('Unexpected'));
+        };
+        var p1 = await global.TVResolver.ensureProxyReady(true);
+        assert.strictEqual(p1, false);
+        var pingsAfterFirstFail = healthPingCount;
+        var p2 = await global.TVResolver.ensureProxyReady(false);
+        var p3 = await global.TVResolver.ensureProxyReady(false);
+        assert.strictEqual(p2, false);
+        assert.strictEqual(p3, false);
+        assert.strictEqual(healthPingCount, pingsAfterFirstFail, 'Cooldown must skip /health pings when proxy is known unavailable');
+
+        // 6. Fast progress checkpoint avoids blocking full-state JSON write during playback & recovers on init()
+        var mainSetCalls = 0;
+        var fastSetCalls = 0;
+        var origSetItem = global.localStorage.setItem;
+        global.localStorage.setItem = function (k, v) {
+            if (k === 'tv_movie_browser_state_v1') mainSetCalls++;
+            if (k === 'tv_movie_browser_progress_fast_v1') fastSetCalls++;
+            return origSetItem.call(this, k, v);
+        };
+        global.TVStorage.updatePlaybackProgress({
+            movieId: 'mov_sintel',
+            movieTitle: 'Sintel',
+            episodeId: 'ep_sintel_1',
+            episodeName: 'Tập 1',
+            episodeIndex: 0,
+            videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
+            position: 240,
+            duration: 888
+        }, true);
+        assert.strictEqual(fastSetCalls, 1, 'Silent progress update must write lightweight fast checkpoint');
+        assert.strictEqual(mainSetCalls, 0, 'Silent progress update must NOT block main thread serializing full tv_movie_browser_state_v1');
+
+        // Simulate crash/reload recovery from fast checkpoint
+        delete require.cache[require.resolve('../js/storage.js')];
+        require('../js/storage.js');
+        await global.TVStorage.init();
+        assert.strictEqual(global.TVStorage.getEpisodeProgress('mov_sintel', 'ep_sintel_1').position, 240, 'init() must recover newer fast progress checkpoint');
+
+        // Flush pending persist clears timer cleanly
+        global.TVStorage.updatePlaybackProgress({
+            movieId: 'mov_sintel',
+            movieTitle: 'Sintel',
+            episodeId: 'ep_sintel_1',
+            episodeName: 'Tập 1',
+            episodeIndex: 0,
+            videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
+            position: 260,
+            duration: 888
+        }, true);
+        assert.strictEqual(global.TVStorage.flushPendingPersist(), true, 'flushPendingPersist must commit deferred state');
+
+        // 7. Broken 403 demo poster URLs are removed from default state & sanitized out of legacy state
+        var defMovies = global.TVStorage.resetDemoData().movies;
+        assert.strictEqual(defMovies.some(function (m) { return /commondatastorage\.googleapis\.com\/gtv-videos-bucket\/sample\/images\//i.test(m.poster || ''); }), false, 'Default movies must not use 403 Google demo posters');
+        storageMap['tv_movie_browser_state_v1'] = JSON.stringify({
+            version: 3,
+            updatedAt: Date.now() + 5000,
+            movies: [{ id: 'm_old', title: 'Old', poster: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/images/Sintel.jpg', episodes: [] }],
+            history: [{ id: 'h_old', movieId: 'm_old', movieTitle: 'Old', poster: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/images/Sintel.jpg', videoUrl: 'https://x.mp4' }]
+        });
+        delete require.cache[require.resolve('../js/storage.js')];
+        require('../js/storage.js');
+        var sanitized = await global.TVStorage.init();
+        assert.strictEqual(sanitized.movies[0].poster, '', 'sanitizeState must strip legacy 403 demo movie posters');
+        assert.strictEqual(sanitized.history[0].poster, '', 'sanitizeState must strip legacy 403 demo history posters');
     } finally {
         global.URL = savedURL;
         global.URLSearchParams = savedURLSearchParams;

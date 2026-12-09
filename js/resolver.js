@@ -11,6 +11,11 @@
     var proxyReady = false;
     var proxyCheckPromise = null;
     var lastProxyCheckTs = 0;
+    var proxyUnavailableUntil = 0;
+    var proxyLaunchFailed = false;
+    var lastServiceLaunchTs = 0;
+    var PROXY_READY_TTL_MS = 15000;
+    var PROXY_DOWN_COOLDOWN_MS = 60000;
 
     var CACHE_TTL_MS = 120000;
     var CACHE_MAX_ENTRIES = 40;
@@ -134,9 +139,14 @@
     /* ==========================================================================
        1. TIZEN BACKGROUND PROXY SERVICE LAUNCHER & CLIENT (127.0.0.1:8123)
        ========================================================================== */
-    function launchTizenBackgroundService() {
+    function launchTizenBackgroundService(forceLaunch) {
         try {
+            if (!forceLaunch && lastServiceLaunchTs > 0 && (Date.now() - lastServiceLaunchTs) < 30000) {
+                return;
+            }
             if (window.tizen && window.tizen.application && window.tizen.ApplicationControl) {
+                lastServiceLaunchTs = Date.now();
+                proxyLaunchFailed = false;
                 var pkgId = window.tizen.application.getCurrentApplication().appInfo.packageId;
                 var serviceId = pkgId + '.ProxyService';
                 var ctrl = new window.tizen.ApplicationControl('http://tizen.org/appcontrol/operation/service');
@@ -146,10 +156,15 @@
                     function () {
                         console.log('[TVResolver] Tizen ProxyService started:', serviceId);
                         lastProxyCheckTs = 0;
-                        ensureProxyReady(true);
+                        proxyUnavailableUntil = 0;
+                        if (!proxyCheckPromise) {
+                            ensureProxyReady(true);
+                        }
                     },
                     function (err) {
-                        console.warn('[TVResolver] ProxyService launch warning:', err && err.message);
+                        proxyLaunchFailed = true;
+                        proxyUnavailableUntil = Date.now() + PROXY_DOWN_COOLDOWN_MS;
+                        console.warn('[TVResolver] ProxyService unavailable on this TV (direct mode active):', err && err.message);
                     }
                 );
             }
@@ -217,29 +232,38 @@
 
     function ensureProxyReady(force) {
         var now = Date.now();
-        if (!force && proxyReady && (now - lastProxyCheckTs) < 15000) {
+        if (!force && proxyReady && (now - lastProxyCheckTs) < PROXY_READY_TTL_MS) {
             return Promise.resolve(true);
+        }
+        if (!force && !proxyReady && proxyUnavailableUntil > now) {
+            return Promise.resolve(false);
         }
         if (!force && proxyCheckPromise) {
             return proxyCheckPromise;
+        }
+        if (force) {
+            proxyUnavailableUntil = 0;
+            proxyLaunchFailed = false;
         }
         lastProxyCheckTs = now;
         proxyCheckPromise = pingProxyHealthOnce().then(function (ok) {
             if (ok) {
                 proxyReady = true;
+                proxyUnavailableUntil = 0;
                 proxyCheckPromise = null;
                 return true;
             }
             // On Samsung Tizen TV, <tizen:service> Node.js process may take ~1-2s to boot; trigger & retry
             var isTizenEnv = !!(window.tizen && window.tizen.application);
-            if (isTizenEnv) {
-                launchTizenBackgroundService();
+            if (isTizenEnv && !proxyLaunchFailed) {
+                launchTizenBackgroundService(!!force);
             }
-            var maxRetries = isTizenEnv ? 4 : 1;
+            var maxRetries = isTizenEnv ? 2 : 0;
             var attempt = 0;
             function retryLoop() {
-                if (attempt >= maxRetries) {
+                if (attempt >= maxRetries || proxyLaunchFailed) {
                     proxyReady = false;
+                    proxyUnavailableUntil = Date.now() + PROXY_DOWN_COOLDOWN_MS;
                     proxyCheckPromise = null;
                     return Promise.resolve(false);
                 }
@@ -249,6 +273,7 @@
                 }).then(pingProxyHealthOnce).then(function (retryOk) {
                     if (retryOk) {
                         proxyReady = true;
+                        proxyUnavailableUntil = 0;
                         proxyCheckPromise = null;
                         return true;
                     }

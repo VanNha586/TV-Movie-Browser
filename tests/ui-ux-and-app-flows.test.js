@@ -72,6 +72,15 @@ function runStaticTizenAudit() {
     assert.ok(/id=["']S3kym873zX\.TVMovieBrowser["']/.test(configXml), 'Application ID must remain S3kym873zX.TVMovieBrowser');
     assert.ok(/package=["']S3kym873zX["']/.test(configXml), 'Package ID must remain S3kym873zX');
     assert.ok(/id=["']S3kym873zX\.ProxyService["']/.test(configXml), 'ProxyService ID must remain S3kym873zX.ProxyService');
+
+    // 9. No redundant allowfullscreen alongside allow= on <iframe> tags, and player-open hides #app-shell
+    var iframeTags = html.match(/<iframe\b[^>]*>/gi) || [];
+    for (var fIdx = 0; fIdx < iframeTags.length; fIdx++) {
+        var hasAllow = /\ballow=/.test(iframeTags[fIdx]);
+        var hasLegacyFs = /\ballowfullscreen\b/i.test(iframeTags[fIdx]);
+        assert.strictEqual(hasAllow && hasLegacyFs, false, 'iframe tag must not combine allow= with redundant allowfullscreen: ' + iframeTags[fIdx]);
+    }
+    assert.ok(/html\.player-open\s+#app-shell\s*\{/.test(css), 'css/style.css must define html.player-open #app-shell to prevent GPU overdraw during playback');
 }
 
 /* ==========================================================================

@@ -10,7 +10,7 @@
        - Built-in syntax/integrity verification + 2-strike Watchdog Auto-Rollback to factory .wgt
        ========================================================================== */
 
-    var CODE_VERSION = '1.3.5';
+    var CODE_VERSION = '1.3.6';
     var FACTORY_VERSION = window.__TV_OTA_FACTORY_VERSION__ || CODE_VERSION;
     window.__TV_OTA_FACTORY_VERSION__ = FACTORY_VERSION;
 
@@ -642,19 +642,15 @@
 
     function scheduleProxyHotpatchSync(serviceCode, versionStr) {
         if (!serviceCode) return;
-        // Attempt immediately, then retry after Tizen <tizen:service> cold-starts (1.2s and 3.5s)
-        pushProxyServiceHotpatch(serviceCode, versionStr).then(function (ok) {
-            if (ok) return;
-            setTimeout(function () {
-                pushProxyServiceHotpatch(serviceCode, versionStr).then(function (ok2) {
-                    if (!ok2) {
-                        setTimeout(function () {
-                            pushProxyServiceHotpatch(serviceCode, versionStr);
-                        }, 2300);
-                    }
-                });
-            }, 1200);
-        });
+        if (window.TVResolver && typeof window.TVResolver.ensureProxyReady === 'function') {
+            window.TVResolver.ensureProxyReady(false).then(function (isUp) {
+                if (isUp) {
+                    pushProxyServiceHotpatch(serviceCode, versionStr);
+                }
+            });
+            return;
+        }
+        pushProxyServiceHotpatch(serviceCode, versionStr);
     }
 
     /* ---------- UPDATE CHECKING & INSTALLATION ---------- */
@@ -995,7 +991,10 @@
 
                 reportProgress(opts, 98, 'Đang đồng bộ dịch vụ Local Proxy nền...');
                 var proxyCode = bundle.files['service/proxy-service.js'] || '';
-                return pushProxyServiceHotpatch(proxyCode, newMeta.version).then(function () {
+                var hotpatchPromise = (window.TVResolver && typeof window.TVResolver.isProxyReady === 'function' && !window.TVResolver.isProxyReady())
+                    ? Promise.resolve(false)
+                    : pushProxyServiceHotpatch(proxyCode, newMeta.version);
+                return hotpatchPromise.then(function () {
                     runtimeState.installing = false;
                     reportProgress(opts, 100, 'Cập nhật hoàn tất! Đang khởi động lại ứng dụng...');
 
@@ -1061,6 +1060,9 @@
         runtimeState.lastRollbackReason = reason;
 
         return clearBundleFromStorage().then(function () {
+            if (window.TVResolver && typeof window.TVResolver.isProxyReady === 'function' && !window.TVResolver.isProxyReady()) {
+                return false;
+            }
             return resetProxyServiceHotpatch();
         }).then(function () {
             notify();
@@ -1261,12 +1263,7 @@
                     }
                 }
 
-                // 4. Schedule hot-patch of background Tizen Node.js Proxy Service (127.0.0.1:8123)
-                if (bundle.files['service/proxy-service.js']) {
-                    scheduleProxyHotpatchSync(bundle.files['service/proxy-service.js'], runtimeState.runningVersion);
-                }
-
-                // 5. Execute ordered application JS modules
+                // 4. Execute ordered application JS modules
                 for (var i = 0; i < APP_SCRIPT_FILES.length; i++) {
                     var modPath = APP_SCRIPT_FILES[i];
                     executeInlineModuleScript(bundle.files[modPath], modPath);
@@ -1275,6 +1272,11 @@
                 // Verify core globals registered cleanly
                 if (!window.TVStorage || !window.TVRemote || !window.TVResolver || !window.TVPlayer) {
                     throw new Error('Mô-đun cốt lõi không khởi tạo đầy đủ sau khi nạp gói OTA.');
+                }
+
+                // 5. Schedule hot-patch of background Tizen Node.js Proxy Service (only if proxy is ready)
+                if (bundle.files['service/proxy-service.js']) {
+                    scheduleProxyHotpatchSync(bundle.files['service/proxy-service.js'], runtimeState.runningVersion);
                 }
 
                 return {

@@ -2440,6 +2440,11 @@ html.avplay-active #app-shell {
     background: transparent !important;
 }
 
+html.player-open #app-shell {
+    visibility: hidden !important;
+    pointer-events: none !important;
+}
+
 html.avplay-active .video-overlay {
     background: transparent !important;
 }

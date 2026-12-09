@@ -785,12 +785,57 @@ async function runRemoteAndPlayerTests() {
     assert.strictEqual(capturedHlsConfig.enableWorker, false, 'enableWorker must stay false on Tizen file://');
     assert.strictEqual(capturedHlsConfig.maxBufferLength, 45, '720p Wi-Fi Saver must expand HLS buffer to 45s');
     assert.strictEqual(capturedHlsConfig.startLevel, 0, '720p Wi-Fi Saver must start at lowest chunk for instant startup');
+    assert.strictEqual(capturedHlsConfig.capLevelToPlayerSize, true, 'Hls.js must cap level to player size');
+    assert.strictEqual(capturedHlsConfig.backBufferLength, 10, 'Hls.js must keep compact backBufferLength to save TV RAM');
+    assert.ok(capturedHlsConfig.maxBufferSize > 0 && capturedHlsConfig.maxBufferHole === 0.5, 'Hls.js must set maxBufferSize and maxBufferHole');
+    assert.strictEqual(document.documentElement.classList.contains('player-open'), true, 'html.player-open must be active in Web HLS mode');
 
     // Fire MANIFEST_PARSED and confirm autoLevelCapping locks onto level 1 (720p) and never allows 1080p/2160p!
     capturedHlsInst._handlers.hlsManifestParsed();
     assert.strictEqual(capturedHlsInst.autoLevelCapping, 1, 'Hls.js autoLevelCapping must lock to index 1 (720p) and block 1080p/4K');
     assert.strictEqual(capturedHlsInst.nextLevel, 1, 'Hls.js must downgrade active level from 4K (3) to 720p (1)');
 
+    global.TVPlayer.close();
+    assert.strictEqual(document.documentElement.classList.contains('player-open'), false, 'html.player-open must clear on TVPlayer.close()');
+
+    // TEST 8: Anti-stutter AVPlay defaults in auto mode, CUSTOM_HEADER Referer forwarding & Embed OSD-hidden sync guard
+    avCalls = [];
+    var origResolve = global.TVResolver.resolvePlayableTarget;
+    global.TVResolver.resolvePlayableTarget = function () {
+        return Promise.resolve({
+            kind: 'video',
+            url: 'https://cdn.example.com/ref-stream.m3u8',
+            referer: 'https://v2.streamvsmov.com/'
+        });
+    };
+    global.TVStorage.updateSettings({ videoQuality: 'auto', playerEngine: 'auto' }, true);
+    global.TVPlayer.openDirectUrl('https://cdn.example.com/ref-stream.m3u8', 'Test Auto AVPlay Buffer & Referer');
+    await new Promise(function (r) { setTimeout(r, 40); });
+
+    assert.strictEqual(document.documentElement.classList.contains('player-open'), true, 'html.player-open must be active in AVPlay mode');
+    var customHdrCall = avCalls.find(function (c) { return c.fn === 'setStreamingProperty' && c.prop === 'CUSTOM_HEADER'; });
+    assert.ok(customHdrCall && customHdrCall.val.indexOf('Referer:https://v2.streamvsmov.com/') !== -1, 'AVPlay must receive CUSTOM_HEADER Referer when provided');
+    var autoAdaptCall = avCalls.find(function (c) { return c.fn === 'setStreamingProperty' && c.prop === 'ADAPTIVE_INFO'; });
+    assert.ok(autoAdaptCall && autoAdaptCall.val.indexOf('STARTBITRATE=AVERAGE') !== -1, 'AVPlay auto mode must set STARTBITRATE=AVERAGE');
+    var autoBufCalls = avCalls.filter(function (c) { return c.fn === 'setBufferingParam'; });
+    assert.strictEqual(autoBufCalls.length, 2, 'AVPlay auto mode must configure anti-stutter buffering params');
+    global.TVPlayer.close();
+
+    // Embed mode: tv-embed-time while OSD is hidden and paused state unchanged must NOT thrash syncControlsUI
+    global.TVResolver.resolvePlayableTarget = function () {
+        return Promise.resolve({ kind: 'embed', url: 'https://embed.example/v/1', rawEmbedUrl: 'https://embed.example/v/1' });
+    };
+    global.TVPlayer.openDirectUrl('embed://https://embed.example/v/1', 'Test Embed Sync Guard');
+    await new Promise(function (r) { setTimeout(r, 40); });
+    osdEl.classList.add('osd-hidden');
+    var badgeEl = document.getElementById('player-stream-badge');
+    badgeEl.textContent = 'SENTINEL_UNTOUCHED';
+    winEvents.dispatchEvent(makeEvent('message', {
+        data: { type: 'tv-embed-time', currentTime: 42, duration: 300, paused: false }
+    }));
+    assert.strictEqual(badgeEl.textContent, 'SENTINEL_UNTOUCHED', 'tv-embed-time must not call syncControlsUI when OSD is hidden and pause state unchanged');
+
+    global.TVResolver.resolvePlayableTarget = origResolve;
     global.TVStorage.updateSettings({ videoQuality: 'auto', playerEngine: 'auto' }, true);
     delete global.Hls;
     global.TVPlayer.close();
