@@ -45,6 +45,9 @@
     var autoNextRemaining = 0;
     var speedIndex = 0;
     var avSuspendedByHide = false;
+    var avBufferWatchdogTimer = null;
+    var avStallRecoveryAttempts = 0;
+    var AVPLAY_BUFFER_STALL_TIMEOUT_MS = 20000;
     var lastRenderedTimelineSec = -1;
     var lastSavedProgressSec = -1;
 
@@ -207,6 +210,7 @@
     }
 
     function stopAndRemoveAvPlay() {
+        clearAvBufferWatchdog();
         if (canUseAvPlay() && document.getElementById('av-player-obj')) {
             try {
                 var st = window.webapis.avplay.getState();
@@ -506,6 +510,42 @@
         }
     }
 
+    function clearAvBufferWatchdog() {
+        if (avBufferWatchdogTimer) {
+            clearTimeout(avBufferWatchdogTimer);
+            avBufferWatchdogTimer = null;
+        }
+    }
+
+    function armAvBufferWatchdog(url, token, allowFallbackToWeb) {
+        clearAvBufferWatchdog();
+        avBufferWatchdogTimer = setTimeout(function () {
+            avBufferWatchdogTimer = null;
+            if (playbackToken !== token || activeMode !== 'avplay') return;
+
+            var state = '';
+            try { state = window.webapis.avplay.getState(); } catch (e) {}
+            if (state === 'PAUSED' || avPaused) return;
+            if (state && state !== 'PLAYING' && state !== 'READY') return;
+
+            console.warn('[TVPlayer] AVPlay buffering watchdog expired after ' + AVPLAY_BUFFER_STALL_TIMEOUT_MS + 'ms');
+            if (avStallRecoveryAttempts < 1) {
+                avStallRecoveryAttempts++;
+                var resumeAt = avCurrentSec > 1 ? avCurrentSec : (session.resumeTargetSec || 0);
+                if (resumeAt > 1) {
+                    session.resumeTargetSec = resumeAt;
+                    session.hasAppliedResume = false;
+                }
+                showHud('Nguồn phim bị nghẽn, đang kết nối lại...');
+                startAvPlayEngine(url, token, allowFallbackToWeb);
+                return;
+            }
+
+            spinnerEl.classList.add('is-hidden');
+            showStreamError('Nguồn phim/CDN vẫn không phản hồi sau khi ứng dụng đã tự kết nối lại. Hãy thử tải lại hoặc đổi Server phim.');
+        }, AVPLAY_BUFFER_STALL_TIMEOUT_MS);
+    }
+
     function startAvPlayEngine(url, token, allowFallbackToWeb) {
         stopWebVideo();
         stopEmbedVideo();
@@ -546,7 +586,7 @@
                 } catch (e) {}
             } else {
                 try {
-                    window.webapis.avplay.setStreamingProperty('ADAPTIVE_INFO', 'STARTBITRATE=AVERAGE');
+                    window.webapis.avplay.setStreamingProperty('ADAPTIVE_INFO', 'STARTBITRATE=LOWEST');
                 } catch (e) {}
                 try {
                     window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', 10);
@@ -558,15 +598,18 @@
                 onbufferingstart: function () {
                     if (playbackToken !== token) return;
                     spinnerEl.classList.remove('is-hidden');
+                    armAvBufferWatchdog(url, token, allowFallbackToWeb);
                 },
                 onbufferingprogress: function () {},
                 onbufferingcomplete: function () {
                     if (playbackToken !== token) return;
+                    clearAvBufferWatchdog();
                     spinnerEl.classList.add('is-hidden');
                     document.documentElement.classList.add('avplay-active');
                 },
                 oncurrentplaytime: function (currentTimeMs) {
                     if (playbackToken !== token || activeMode !== 'avplay') return;
+                    clearAvBufferWatchdog();
                     if (!document.documentElement.classList.contains('avplay-active')) {
                         document.documentElement.classList.add('avplay-active');
                     }
@@ -588,6 +631,7 @@
                 },
                 onerror: function (errType) {
                     if (playbackToken !== token || activeMode !== 'avplay') return;
+                    clearAvBufferWatchdog();
                     console.error('[TVPlayer] AVPlay error:', errType);
                     if (allowFallbackToWeb) {
                         showHud('Đang chuyển sang bộ giải mã Web HLS...');
@@ -763,6 +807,8 @@
 
     function loadCurrentEpisode(overrideStartSec) {
         playbackToken++;
+        clearAvBufferWatchdog();
+        avStallRecoveryAttempts = 0;
         var token = playbackToken;
 
         cancelAutoNext();
