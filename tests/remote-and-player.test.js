@@ -825,6 +825,32 @@ async function runRemoteAndPlayerTests() {
     var autoBufCalls = avCalls.filter(function (c) { return c.fn === 'setBufferingParam'; });
     assert.strictEqual(autoBufCalls.length, 2, 'AVPlay auto mode must configure anti-stutter buffering params');
     assert.ok(autoBufCalls[0].args[2] >= 8 && autoBufCalls[1].args[2] >= 8, 'AVPlay anti-stutter buffer must be >= 8 seconds');
+
+    // AVPlay prolonged buffering must trigger one bounded reconnect, then stop cleanly if the retry also stalls.
+    var originalSetTimeout = global.setTimeout;
+    var watchdogCallbacks = [];
+    global.setTimeout = function (fn, delay) {
+        if (delay === 20000) {
+            watchdogCallbacks.push(fn);
+            return 1;
+        }
+        return originalSetTimeout(fn, delay);
+    };
+    try {
+        avListener.onbufferingstart();
+        assert.strictEqual(spinnerEl.classList.contains('is-hidden'), false, 'AVPlay buffering must show the spinner');
+        assert.strictEqual(watchdogCallbacks.length, 1, 'AVPlay buffering must arm exactly one watchdog');
+        watchdogCallbacks.shift()();
+        assert.strictEqual(avCalls.filter(function (c) { return c.fn === 'open'; }).length, 2, 'First prolonged AVPlay buffer must reconnect the stream once');
+
+        avListener.onbufferingstart();
+        assert.strictEqual(watchdogCallbacks.length, 1, 'Reconnected AVPlay session must arm a fresh watchdog');
+        watchdogCallbacks.shift()();
+        assert.strictEqual(avState, 'NONE', 'A second prolonged buffer must stop and close AVPlay instead of downloading indefinitely');
+        assert.strictEqual(errorBoxEl.classList.contains('is-hidden'), false, 'A failed reconnect must show an actionable stream error');
+    } finally {
+        global.setTimeout = originalSetTimeout;
+    }
     global.TVPlayer.close();
 
     // Embed mode: tv-embed-time while OSD is hidden and paused state unchanged must NOT thrash syncControlsUI
