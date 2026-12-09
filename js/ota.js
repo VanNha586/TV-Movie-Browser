@@ -10,7 +10,7 @@
        - Built-in syntax/integrity verification + 2-strike Watchdog Auto-Rollback to factory .wgt
        ========================================================================== */
 
-    var CODE_VERSION = '1.3.8';
+    var CODE_VERSION = '1.3.9';
     var FACTORY_VERSION = window.__TV_OTA_FACTORY_VERSION__ || CODE_VERSION;
     window.__TV_OTA_FACTORY_VERSION__ = FACTORY_VERSION;
 
