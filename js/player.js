@@ -541,6 +541,11 @@
                 return;
             }
 
+            if (avCurrentSec > 1) {
+                session.resumeTargetSec = avCurrentSec;
+                session.hasAppliedResume = false;
+            }
+            stopAndRemoveAvPlay();
             spinnerEl.classList.add('is-hidden');
             showStreamError('Nguồn phim/CDN vẫn không phản hồi sau khi ứng dụng đã tự kết nối lại. Hãy thử tải lại hoặc đổi Server phim.');
         }, AVPLAY_BUFFER_STALL_TIMEOUT_MS);
@@ -609,14 +614,17 @@
                 },
                 oncurrentplaytime: function (currentTimeMs) {
                     if (playbackToken !== token || activeMode !== 'avplay') return;
-                    clearAvBufferWatchdog();
+                    var nextAvCurrentSec = (currentTimeMs || 0) / 1000;
+                    if (nextAvCurrentSec > avCurrentSec + 0.1) {
+                        clearAvBufferWatchdog();
+                    }
                     if (!document.documentElement.classList.contains('avplay-active')) {
                         document.documentElement.classList.add('avplay-active');
                     }
                     if (!spinnerEl.classList.contains('is-hidden')) {
                         spinnerEl.classList.add('is-hidden');
                     }
-                    avCurrentSec = (currentTimeMs || 0) / 1000;
+                    avCurrentSec = nextAvCurrentSec;
                     if (avDurationSec <= 0) {
                         try {
                             var dMs = window.webapis.avplay.getDuration();
