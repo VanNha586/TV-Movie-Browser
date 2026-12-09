@@ -142,9 +142,14 @@ button:disabled,
 }
 
 .app-boot-splash.is-dismissed {
+    display: none !important;
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
+}
+
+.app-boot-splash.is-dismissed .boot-progress-bar {
+    animation: none !important;
 }
 
 .boot-splash-inner {
@@ -2518,11 +2523,12 @@ html.avplay-active .video-overlay {
     padding: 28px var(--safe-x) 32px;
     background:
         linear-gradient(180deg, rgba(0, 0, 0, 0.82) 0%, transparent 24%, transparent 66%, rgba(0, 0, 0, 0.9) 100%);
-    transition: opacity 200ms ease;
+    transition: opacity 180ms ease, visibility 180ms ease;
 }
 
 .video-osd.osd-hidden {
     opacity: 0;
+    visibility: hidden;
     pointer-events: none;
 }
 
@@ -2744,6 +2750,10 @@ html.avplay-active .video-overlay {
     border: 5px solid rgba(255, 255, 255, 0.2);
     border-top-color: var(--accent-hover);
     animation: tvSpin 0.85s linear infinite;
+}
+
+.video-spinner.is-hidden .spinner-ring {
+    animation: none !important;
 }
 
 @keyframes tvSpin {

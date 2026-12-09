@@ -3812,9 +3812,13 @@
                 '<div><div class="setting-label-main">Bộ giải mã Video trên TV Samsung</div><div class="setting-label-sub">Auto (Tự chuyển Web HLS / AVPlay phần cứng TV)</div></div>' +
                 '<span class="setting-value-pill">' + (s.playerEngine === 'avplay' ? 'Samsung AVPlay' : (s.playerEngine === 'web' ? 'Web HLS' : 'Auto (Khuyên dùng)')) + '</span>' +
             '</button>' +
+            '<button type="button" id="set-custom-proxy" class="setting-item-btn" data-focusable="true">' +
+                '<div><div class="setting-label-main">Cloud Proxy / Cloudflare Worker (Tùy chọn)</div><div class="setting-label-sub">' + (s.customProxyUrl ? escHtml(s.customProxyUrl) : 'Đang tắt — Chế độ xem trực tiếp không cần Proxy') + '</div></div>' +
+                '<span class="setting-value-pill' + (s.customProxyUrl ? ' is-on' : '') + '">' + (s.customProxyUrl ? 'Đã cấu hình' : 'Tắt') + '</span>' +
+            '</button>' +
             '<button type="button" id="set-refresh-cache" class="setting-item-btn" data-focusable="true">' +
-                '<div><div class="setting-label-main">Làm mới Cache &amp; Kiểm tra dịch vụ Local Proxy</div><div class="setting-label-sub">Xóa bộ nhớ đệm danh mục phim &amp; kết nối lại cổng 127.0.0.1:8123</div></div>' +
-                '<span class="setting-value-pill' + (proxyUp ? ' is-on' : '') + '">' + (proxyUp ? 'Proxy: BẬT' : 'Kiểm tra') + '</span>' +
+                '<div><div class="setting-label-main">Làm mới Cache &amp; Kiểm tra kết nối Proxy</div><div class="setting-label-sub">Xóa bộ nhớ đệm danh mục phim &amp; kiểm tra trạng thái Direct Mode / Custom Proxy</div></div>' +
+                '<span class="setting-value-pill' + (proxyUp ? ' is-on' : '') + '">' + (proxyUp ? 'Proxy: BẬT' : 'Direct Mode') + '</span>' +
             '</button>' +
             '<button type="button" id="set-backup-json" class="setting-item-btn" data-focusable="true">' +
                 '<div><div class="setting-label-main">Sao lưu &amp; Phục hồi dữ liệu (JSON)</div><div class="setting-label-sub">Xuất hoặc nhập toàn bộ Tủ phim, Website &amp; Lịch sử</div></div>' +
@@ -3864,6 +3868,9 @@
             var next = modes[(modes.indexOf(cur) + 1) % modes.length];
             window.TVStorage.updateSettings({ playerEngine: next });
         });
+        document.getElementById('set-custom-proxy').addEventListener('click', function () {
+            openCustomProxyModal();
+        });
         document.getElementById('set-refresh-cache').addEventListener('click', function () {
             if (window.TVResolver) {
                 if (window.TVResolver.clearCache) window.TVResolver.clearCache();
@@ -3882,6 +3889,59 @@
                 window.TVStorage.resetDemoData();
                 showToast('Đã khôi phục dữ liệu mẫu ban đầu');
             });
+        });
+    }
+
+    function openCustomProxyModal() {
+        var curUrl = (window.TVStorage.getSettings().customProxyUrl || '');
+        openModal({
+            title: 'Cloud Proxy / Cloudflare Worker (Tùy chọn)',
+            bodyHtml:
+                '<p style="color:#CBD5E1;font-size:15px;line-height:1.5;margin:0 0 14px;">' +
+                    'Mặc định TV phát <strong>trực tiếp 100% không cần Proxy</strong> (KKPhim, OPhim, NguonC, HHTM MP4). ' +
+                    'Chỉ nhập URL Cloudflare Worker (xem file <code>tools/cloudflare-worker-proxy.js</code>) nếu bạn muốn mở khóa thêm các nguồn chặn Referer.' +
+                '</p>' +
+                '<div class="field-group">' +
+                    '<label class="field-label" for="inp-custom-proxy-url">URL Proxy (để trống để dùng Direct Mode)</label>' +
+                    '<input type="url" id="inp-custom-proxy-url" class="tv-input" data-focusable="true" placeholder="https://tv-proxy.ten-cua-ban.workers.dev" value="' + escHtml(curUrl) + '" />' +
+                '</div>',
+            buttons: [
+                {
+                    label: 'Lưu & Kiểm tra',
+                    className: 'btn-primary',
+                    onClick: function () {
+                        var raw = String((document.getElementById('inp-custom-proxy-url') || {}).value || '').trim().replace(/\/+$/, '');
+                        if (raw && !/^https?:\/\//i.test(raw)) {
+                            raw = 'https://' + raw;
+                        }
+                        window.TVStorage.updateSettings({ customProxyUrl: raw });
+                        closeModal();
+                        if (raw && window.TVResolver && window.TVResolver.ensureProxyReady) {
+                            window.TVResolver.ensureProxyReady(true).then(function (ok) {
+                                renderSettingsView();
+                                window.TVRemote.refreshFocus();
+                                showToast(ok ? 'Đã kết nối Cloud Proxy thành công!' : 'Đã lưu URL Proxy nhưng chưa nhận được phản hồi /health.');
+                            });
+                        } else {
+                            showToast('Đã chuyển về Direct Mode (không dùng Proxy).');
+                        }
+                    }
+                },
+                {
+                    label: 'Tắt Proxy (Direct)',
+                    className: 'btn-ghost',
+                    onClick: function () {
+                        window.TVStorage.updateSettings({ customProxyUrl: '' });
+                        closeModal();
+                        showToast('Đã tắt Proxy — dùng Direct Mode.');
+                    }
+                },
+                {
+                    label: 'Đóng',
+                    className: 'btn-ghost',
+                    onClick: closeModal
+                }
+            ]
         });
     }
 
@@ -4305,7 +4365,9 @@
             }
         }, true);
 
-        if (window.TVResolver && typeof window.TVResolver.ensureProxyReady === 'function') {
+        var isTizenDevice = !!(window.tizen && window.tizen.application);
+        var hasCustomProxy = !!(window.TVStorage && window.TVStorage.getSettings && window.TVStorage.getSettings().customProxyUrl);
+        if (window.TVResolver && typeof window.TVResolver.ensureProxyReady === 'function' && (!isTizenDevice || hasCustomProxy)) {
             window.TVResolver.ensureProxyReady(true);
         }
 

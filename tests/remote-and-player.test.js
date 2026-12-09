@@ -798,7 +798,7 @@ async function runRemoteAndPlayerTests() {
     global.TVPlayer.close();
     assert.strictEqual(document.documentElement.classList.contains('player-open'), false, 'html.player-open must clear on TVPlayer.close()');
 
-    // TEST 8: Anti-stutter AVPlay defaults in auto mode, CUSTOM_HEADER Referer forwarding & Embed OSD-hidden sync guard
+    // TEST 8: Anti-stutter AVPlay defaults (10-12s buffer, USER_AGENT, no CUSTOM_HEADER, no setDisplayMethod before open) & Embed OSD-hidden sync guard
     avCalls = [];
     var origResolve = global.TVResolver.resolvePlayableTarget;
     global.TVResolver.resolvePlayableTarget = function () {
@@ -809,16 +809,22 @@ async function runRemoteAndPlayerTests() {
         });
     };
     global.TVStorage.updateSettings({ videoQuality: 'auto', playerEngine: 'auto' }, true);
-    global.TVPlayer.openDirectUrl('https://cdn.example.com/ref-stream.m3u8', 'Test Auto AVPlay Buffer & Referer');
+    global.TVPlayer.openDirectUrl('https://cdn.example.com/ref-stream.m3u8', 'Test Auto AVPlay Buffer & UserAgent');
     await new Promise(function (r) { setTimeout(r, 40); });
 
     assert.strictEqual(document.documentElement.classList.contains('player-open'), true, 'html.player-open must be active in AVPlay mode');
+    var openIdx = avCalls.findIndex(function (c) { return c.fn === 'open'; });
+    var firstMethodIdx = avCalls.findIndex(function (c) { return c.fn === 'setDisplayMethod'; });
+    assert.ok(openIdx !== -1 && firstMethodIdx > openIdx, 'setDisplayMethod must NEVER be called before avplay.open()');
     var customHdrCall = avCalls.find(function (c) { return c.fn === 'setStreamingProperty' && c.prop === 'CUSTOM_HEADER'; });
-    assert.ok(customHdrCall && customHdrCall.val.indexOf('Referer:https://v2.streamvsmov.com/') !== -1, 'AVPlay must receive CUSTOM_HEADER Referer when provided');
+    assert.strictEqual(customHdrCall, undefined, 'AVPlay must NEVER pass invalid CUSTOM_HEADER property');
+    var uaCall = avCalls.find(function (c) { return c.fn === 'setStreamingProperty' && c.prop === 'USER_AGENT'; });
+    assert.ok(uaCall && uaCall.val.indexOf('Tizen') !== -1, 'AVPlay must set valid USER_AGENT streaming property');
     var autoAdaptCall = avCalls.find(function (c) { return c.fn === 'setStreamingProperty' && c.prop === 'ADAPTIVE_INFO'; });
     assert.ok(autoAdaptCall && autoAdaptCall.val.indexOf('STARTBITRATE=AVERAGE') !== -1, 'AVPlay auto mode must set STARTBITRATE=AVERAGE');
     var autoBufCalls = avCalls.filter(function (c) { return c.fn === 'setBufferingParam'; });
     assert.strictEqual(autoBufCalls.length, 2, 'AVPlay auto mode must configure anti-stutter buffering params');
+    assert.ok(autoBufCalls[0].args[2] >= 8 && autoBufCalls[1].args[2] >= 8, 'AVPlay anti-stutter buffer must be >= 8 seconds');
     global.TVPlayer.close();
 
     // Embed mode: tv-embed-time while OSD is hidden and paused state unchanged must NOT thrash syncControlsUI

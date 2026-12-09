@@ -208,8 +208,15 @@
 
     function stopAndRemoveAvPlay() {
         if (canUseAvPlay() && document.getElementById('av-player-obj')) {
-            try { window.webapis.avplay.stop(); } catch (e) {}
-            try { window.webapis.avplay.close(); } catch (e) {}
+            try {
+                var st = window.webapis.avplay.getState();
+                if (st === 'PLAYING' || st === 'PAUSED' || st === 'READY') {
+                    window.webapis.avplay.stop();
+                }
+                if (st && st !== 'NONE') {
+                    window.webapis.avplay.close();
+                }
+            } catch (e) {}
         }
         var obj = document.getElementById('av-player-obj');
         if (obj && obj.parentNode) {
@@ -412,11 +419,14 @@
         videoEl.classList.toggle('fit-cover', settings.videoFit === 'cover');
         if (activeMode === 'avplay' && canUseAvPlay()) {
             try {
-                window.webapis.avplay.setDisplayMethod(
-                    settings.videoFit === 'cover'
-                        ? 'PLAYER_DISPLAY_MODE_FULL_SCREEN'
-                        : 'PLAYER_DISPLAY_MODE_LETTER_BOX'
-                );
+                var avSt = window.webapis.avplay.getState();
+                if (avSt && avSt !== 'NONE') {
+                    window.webapis.avplay.setDisplayMethod(
+                        settings.videoFit === 'cover'
+                            ? 'PLAYER_DISPLAY_MODE_FULL_SCREEN'
+                            : 'PLAYER_DISPLAY_MODE_LETTER_BOX'
+                    );
+                }
             } catch (e) {}
         }
 
@@ -504,8 +514,6 @@
         ensureAvPlayObject();
         videoEl.style.display = 'none';
 
-        syncControlsUI();
-
         try {
             window.webapis.avplay.open(url);
             syncAvPlayDisplayRect();
@@ -513,13 +521,11 @@
             window.webapis.avplay.setDisplayMethod(
                 fit === 'cover' ? 'PLAYER_DISPLAY_MODE_FULL_SCREEN' : 'PLAYER_DISPLAY_MODE_LETTER_BOX'
             );
+            syncControlsUI();
 
-            var targetRef = session.resolvedTarget && session.resolvedTarget.referer;
-            if (targetRef) {
-                try {
-                    window.webapis.avplay.setStreamingProperty('CUSTOM_HEADER', 'Referer:' + targetRef + '\r\nUser-Agent:' + TV_USER_AGENT);
-                } catch (e) {}
-            }
+            try {
+                window.webapis.avplay.setStreamingProperty('USER_AGENT', TV_USER_AGENT);
+            } catch (e) {}
 
             var qPref = getQualityPref();
             if (qPref === '720p') {
@@ -527,24 +533,24 @@
                     window.webapis.avplay.setStreamingProperty('ADAPTIVE_INFO', 'BITRATES=0~2500000|STARTBITRATE=LOWEST');
                 } catch (e) {}
                 try {
-                    window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', 4);
-                    window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', 6);
+                    window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', 12);
+                    window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', 10);
                 } catch (e) {}
             } else if (qPref === '1080p') {
                 try {
                     window.webapis.avplay.setStreamingProperty('ADAPTIVE_INFO', 'BITRATES=0~5200000|STARTBITRATE=AVERAGE');
                 } catch (e) {}
                 try {
-                    window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', 4);
-                    window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', 6);
+                    window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', 10);
+                    window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', 8);
                 } catch (e) {}
             } else {
                 try {
                     window.webapis.avplay.setStreamingProperty('ADAPTIVE_INFO', 'STARTBITRATE=AVERAGE');
                 } catch (e) {}
                 try {
-                    window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', 3);
-                    window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', 5);
+                    window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', 10);
+                    window.webapis.avplay.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', 8);
                 } catch (e) {}
             }
 

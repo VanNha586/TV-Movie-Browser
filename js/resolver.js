@@ -2,6 +2,7 @@
     'use strict';
 
     var API_BASE = 'https://phimapi.com';
+    var OPHIM_API_BASE = 'https://ophim1.com';
     var VSMOV_API_BASE = 'https://vsmov.com/api';
     var NGUONC_API_BASE = 'https://phim.nguonc.com/api';
     var HHKUNGFU_BASE = 'https://hhkungfu.ee';
@@ -14,8 +15,26 @@
     var proxyUnavailableUntil = 0;
     var proxyLaunchFailed = false;
     var lastServiceLaunchTs = 0;
+    var lastCheckedProxyBase = '';
     var PROXY_READY_TTL_MS = 15000;
-    var PROXY_DOWN_COOLDOWN_MS = 60000;
+    var PROXY_DOWN_COOLDOWN_MS = 600000;
+
+    function getActiveProxyBase() {
+        try {
+            if (window.TVStorage && typeof window.TVStorage.getSettings === 'function') {
+                var s = window.TVStorage.getSettings();
+                var custom = s && s.customProxyUrl ? String(s.customProxyUrl).trim().replace(/\/+$/, '') : '';
+                if (/^https?:\/\//i.test(custom)) {
+                    return custom;
+                }
+            }
+        } catch (e) {}
+        return LOCAL_PROXY_BASE;
+    }
+
+    function hasCustomCloudProxy() {
+        return getActiveProxyBase() !== LOCAL_PROXY_BASE;
+    }
 
     var CACHE_TTL_MS = 120000;
     var CACHE_MAX_ENTRIES = 40;
@@ -224,7 +243,7 @@
     }
 
     function pingProxyHealthOnce() {
-        return fetchWithTimeout(LOCAL_PROXY_BASE + '/health', {}, 1500)
+        return fetchWithTimeout(getActiveProxyBase() + '/health', {}, 1500)
             .then(function (r) { return r.json(); })
             .then(function (j) { return !!(j && j.status === 'ok'); })
             .catch(function () { return false; });
@@ -232,6 +251,20 @@
 
     function ensureProxyReady(force) {
         var now = Date.now();
+        var activeBase = getActiveProxyBase();
+        var isCustom = (activeBase !== LOCAL_PROXY_BASE);
+        if (lastCheckedProxyBase && lastCheckedProxyBase !== activeBase) {
+            proxyReady = false;
+            proxyUnavailableUntil = 0;
+            proxyCheckPromise = null;
+        }
+        lastCheckedProxyBase = activeBase;
+
+        var isTizenEnv = !!(window.tizen && window.tizen.application);
+        // Pure Direct-First Mode on Tizen TV: never auto-ping or launch local 127.0.0.1:8123 unless forced or Cloud Proxy is configured
+        if (!force && isTizenEnv && !isCustom && !proxyReady) {
+            return Promise.resolve(false);
+        }
         if (!force && proxyReady && (now - lastProxyCheckTs) < PROXY_READY_TTL_MS) {
             return Promise.resolve(true);
         }
@@ -253,12 +286,10 @@
                 proxyCheckPromise = null;
                 return true;
             }
-            // On Samsung Tizen TV, <tizen:service> Node.js process may take ~1-2s to boot; trigger & retry
-            var isTizenEnv = !!(window.tizen && window.tizen.application);
-            if (isTizenEnv && !proxyLaunchFailed) {
+            if (isTizenEnv && !isCustom && !proxyLaunchFailed) {
                 launchTizenBackgroundService(!!force);
             }
-            var maxRetries = isTizenEnv ? 2 : 0;
+            var maxRetries = (isTizenEnv && !isCustom) ? 2 : 0;
             var attempt = 0;
             function retryLoop() {
                 if (attempt >= maxRetries || proxyLaunchFailed) {
@@ -286,7 +317,7 @@
     }
 
     function getProxiedPageUrl(targetUrl, referer) {
-        var u = LOCAL_PROXY_BASE + '/proxy?url=' + encodeURIComponent(targetUrl);
+        var u = getActiveProxyBase() + '/proxy?url=' + encodeURIComponent(targetUrl);
         if (referer) {
             u += '&referer=' + encodeURIComponent(referer);
         }
@@ -294,7 +325,7 @@
     }
 
     function getRawRelayUrl(targetUrl, referer) {
-        var u = LOCAL_PROXY_BASE + '/raw?url=' + encodeURIComponent(targetUrl);
+        var u = getActiveProxyBase() + '/raw?url=' + encodeURIComponent(targetUrl);
         if (referer) {
             u += '&referer=' + encodeURIComponent(referer);
         }
@@ -302,7 +333,7 @@
     }
 
     function getHlsRelayUrl(targetUrl, referer) {
-        var u = LOCAL_PROXY_BASE + '/hls.m3u8?url=' + encodeURIComponent(targetUrl);
+        var u = getActiveProxyBase() + '/hls.m3u8?url=' + encodeURIComponent(targetUrl);
         if (referer) {
             u += '&referer=' + encodeURIComponent(referer);
         }
@@ -1049,52 +1080,55 @@
             return Promise.reject(new Error('Đường dẫn tập phim HHTM không hợp lệ'));
         }
 
-        return smartFetchText(cleanWatch, HHTM_BASE + '/').then(function (watchHtml) {
-            var linkMap = extractHhtmCheckLinks(watchHtml);
-            // Server priority:
-            // '4k' mode: 4K (LINK4) -> 2K (LINK7) -> 1080+ (LINK3) -> 1080 (LINK2) -> LINK12 -> HD MP4 (LINK1) -> others
-            // 'hd' mode: HD MP4 (LINK1) -> fbo -> 1080 (LINK2) -> 1080+ (LINK3) -> 4K (LINK4) -> others
-            var order = preferQuality === 'hd'
-                ? ['1', 'fbo', '2', '3', '4', '7', '12', '5', '6', '8', '9', '10', '11']
-                : ['4', '7', '3', '2', '12', 'fbo', '1', '5', '6', '8', '9', '10', '11'];
+        return ensureProxyReady(false).then(function (isProxyUp) {
+            return smartFetchText(cleanWatch, HHTM_BASE + '/').then(function (watchHtml) {
+                var linkMap = extractHhtmCheckLinks(watchHtml);
+                // Server priority:
+                // - When proxy is available & '4k' mode: 4K (LINK4) -> 2K (LINK7) -> 1080+ (LINK3) -> 1080 (LINK2) -> HD MP4 (LINK1)
+                // - When no proxy OR 'hd' mode: Direct proxy-free MP4 (LINK1 / fbo) first so AVPlay hardware decodes smoothly!
+                var useDirectMp4First = (preferQuality === 'hd') || !isProxyUp;
+                var order = useDirectMp4First
+                    ? ['1', 'fbo', '2', '3', '4', '7', '12', '5', '6', '8', '9', '10', '11']
+                    : ['4', '7', '3', '2', '12', 'fbo', '1', '5', '6', '8', '9', '10', '11'];
 
-            var candidates = [];
-            var seenUrl = {};
-            for (var i = 0; i < order.length; i++) {
-                var k = order[i];
-                var u = linkMap[k];
-                if (u && !seenUrl[u]) {
-                    seenUrl[u] = true;
-                    candidates.push({ key: k, url: u });
-                }
-            }
-
-            if (candidates.length === 0) {
-                throw new Error('Không tìm thấy máy chủ phát cho tập phim HHTM này');
-            }
-
-            var idx = 0;
-            function tryNextCandidate() {
-                if (idx >= candidates.length) {
-                    return {
-                        kind: 'embed',
-                        url: candidates[0].url,
-                        rawEmbedUrl: candidates[0].url
-                    };
-                }
-                var candObj = candidates[idx++];
-                return resolveSingleHhtmPlayerCandidate(candObj.url).then(function (resolved) {
-                    if (resolved && resolved.url) {
-                        if (candObj.key === '1' || /\.(mp4|webm)(\?|#|$)/i.test(resolved.rawStreamUrl || resolved.url)) {
-                            resolved.qualityTag = '720p';
-                        }
-                        return resolved;
+                var candidates = [];
+                var seenUrl = {};
+                for (var i = 0; i < order.length; i++) {
+                    var k = order[i];
+                    var u = linkMap[k];
+                    if (u && !seenUrl[u]) {
+                        seenUrl[u] = true;
+                        candidates.push({ key: k, url: u });
                     }
-                    return tryNextCandidate();
-                });
-            }
+                }
 
-            return tryNextCandidate();
+                if (candidates.length === 0) {
+                    throw new Error('Không tìm thấy máy chủ phát cho tập phim HHTM này');
+                }
+
+                var idx = 0;
+                function tryNextCandidate() {
+                    if (idx >= candidates.length) {
+                        return {
+                            kind: 'embed',
+                            url: candidates[0].url,
+                            rawEmbedUrl: candidates[0].url
+                        };
+                    }
+                    var candObj = candidates[idx++];
+                    return resolveSingleHhtmPlayerCandidate(candObj.url).then(function (resolved) {
+                        if (resolved && resolved.url) {
+                            if (candObj.key === '1' || /\.(mp4|webm)(\?|#|$)/i.test(resolved.rawStreamUrl || resolved.url)) {
+                                resolved.qualityTag = '720p';
+                            }
+                            return resolved;
+                        }
+                        return tryNextCandidate();
+                    });
+                }
+
+                return tryNextCandidate();
+            });
         });
     }
 
@@ -2252,6 +2286,58 @@
         });
     }
 
+    function parseOphimMovieDetail(opJson, fallbackSlug) {
+        if (!opJson || !opJson.movie) return null;
+        var m = opJson.movie;
+        var rawServers = Array.isArray(opJson.episodes) ? opJson.episodes : [];
+        var parsedServers = [];
+        var usedStandaloneNames = {};
+
+        for (var i = 0; i < rawServers.length; i++) {
+            var srv = rawServers[i];
+            var items = Array.isArray(srv && srv.server_data) ? srv.server_data : [];
+            var eps = [];
+            for (var j = 0; j < items.length; j++) {
+                var it = items[j];
+                if (!it) continue;
+                var rawM3u8 = it.link_m3u8 || '';
+                if (rawM3u8 && /^https?:\/\//i.test(rawM3u8)) {
+                    eps.push({
+                        name: formatEpisodeDisplayName(it.name, j),
+                        slug: it.slug || ('tap-' + (j + 1)),
+                        url: rawM3u8
+                    });
+                }
+            }
+            if (eps.length > 0) {
+                var cleanRawSrv = String((srv && srv.server_name) || ('OPhim ' + (i + 1))).replace(/\s+/g, ' ').trim();
+                parsedServers.push({
+                    rawServerName: cleanRawSrv,
+                    serverName: formatCompanionServerLabel(cleanRawSrv, 'OPhim', null, usedStandaloneNames),
+                    sourceTag: 'OPhim',
+                    audioKind: detectServerAudioKind(cleanRawSrv),
+                    episodes: eps
+                });
+            }
+        }
+
+        if (parsedServers.length === 0) return null;
+
+        return {
+            name: m.name || '',
+            originName: m.origin_name || '',
+            slug: m.slug || fallbackSlug || '',
+            year: m.year ? String(m.year) : '',
+            quality: m.quality || 'FHD',
+            lang: m.lang || '',
+            episodeCurrent: m.episode_current || '',
+            description: stripHtml(m.content || ''),
+            poster: m.thumb_url || m.poster_url || '',
+            source: 'ophim',
+            servers: parsedServers
+        };
+    }
+
     function parseNguonCMovieDetail(ncJson, fallbackSlug) {
         if (!ncJson || !ncJson.movie) return null;
         var m = ncJson.movie;
@@ -2441,19 +2527,32 @@
                 return null;
             });
 
+        var ophimDirectPromise = fetchOptionalJson(OPHIM_API_BASE + '/phim/' + encodeURIComponent(cleanSlug), 5500)
+            .then(function (opJson) {
+                return parseOphimMovieDetail(opJson, cleanSlug);
+            });
+
         var vsmovDirectPromise = fetchOptionalJson(VSMOV_API_BASE + '/phim/' + encodeURIComponent(cleanSlug), 6000)
             .then(function (vsJson) {
                 return parseVsmovMovieDetail(vsJson, cleanSlug);
             });
 
-        return Promise.all([phimApiPromise, vsmovDirectPromise]).then(function (pair) {
-            var primary = pair[0];
-            var vsDetail = pair[1];
+        return Promise.all([phimApiPromise, ophimDirectPromise, vsmovDirectPromise]).then(function (triple) {
+            var primary = triple[0];
+            var opDetail = triple[1];
+            var vsDetail = triple[2];
 
+            if (primary && opDetail && !isCompatibleCompanionCandidate(opDetail.name, opDetail.originName, opDetail.year, primary.name, primary.originName, primary.year)) {
+                opDetail = null;
+            }
             if (primary && vsDetail && !isCompatibleCompanionCandidate(vsDetail.name, vsDetail.originName, vsDetail.year, primary.name, primary.originName, primary.year)) {
                 vsDetail = null;
             }
 
+            if (!primary && opDetail) {
+                primary = opDetail;
+                opDetail = null;
+            }
             if (!primary && vsDetail) {
                 recordNetworkSuccess();
                 setCachedValue(cacheKey, vsDetail);
@@ -2461,12 +2560,13 @@
             }
             if (!primary) return null;
 
-            var vsFollowup = (!vsDetail && !hasVietnameseDubServer(primary.servers) && primary.name)
+            var preMerged = mergeMultiSourceServers(primary.servers, [opDetail]);
+            var vsFollowup = (!vsDetail && !hasVietnameseDubServer(preMerged) && primary.name)
                 ? fetchVsmovBySlugOrTitle('', primary.name, primary.originName, primary.year)
                 : Promise.resolve(vsDetail);
 
             return vsFollowup.then(function (resolvedVs) {
-                var mergedServers = mergeMultiSourceServers(primary.servers, [resolvedVs]);
+                var mergedServers = mergeMultiSourceServers(primary.servers, [opDetail, resolvedVs]);
                 var ncDirectM3u8Followup = !hasVietnameseDubServer(mergedServers)
                     ? fetchOptionalJson(NGUONC_API_BASE + '/film/' + encodeURIComponent(cleanSlug), 4500)
                         .then(function (ncJson) { return parseNguonCMovieDetail(ncJson, cleanSlug); })
@@ -2654,6 +2754,8 @@
         launchTizenBackgroundService: launchTizenBackgroundService,
         ensureProxyReady: ensureProxyReady,
         isProxyReady: function () { return proxyReady; },
+        getActiveProxyBase: getActiveProxyBase,
+        parseOphimMovieDetail: parseOphimMovieDetail,
         getProxiedPageUrl: getProxiedPageUrl,
         getRawRelayUrl: getRawRelayUrl,
         getHlsRelayUrl: getHlsRelayUrl,

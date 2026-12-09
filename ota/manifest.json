@@ -1,20 +1,20 @@
 {
-  "version": "1.3.7",
-  "buildId": "1.3.7-32c4c15f",
-  "fingerprint": "32c4c15f",
-  "releasedAt": "2026-12-09T12:45:14.085Z",
-  "notes": "fix(tizen): eliminate proxy connection spam, 403 demo posters & playback stutter (v1.3.6)",
+  "version": "1.3.8",
+  "buildId": "1.3.8-f23c39bd",
+  "fingerprint": "f23c39bd",
+  "releasedAt": "2026-12-09T13:06:15.971Z",
+  "notes": "feat(tizen): proxy-free Direct-First mode, OPhim source, AVPlay 10-12s buffer & zero-animation splash/OSD fix (v1.3.7)",
   "hasBundle": false,
   "fileHashes": {
     "index.html": "5cf4792d",
-    "css/style.css": "1774ae79",
-    "js/ota.js": "f68bc50a",
-    "js/storage.js": "f124df86",
+    "css/style.css": "80888c72",
+    "js/ota.js": "0cc895b1",
+    "js/storage.js": "4fde5710",
     "js/remote.js": "05a17051",
-    "js/resolver.js": "ffadf9c5",
+    "js/resolver.js": "ef5b1146",
     "js/google-auth.js": "62ce98ff",
-    "js/player.js": "1ea2a13e",
-    "js/app.js": "341baa6f",
+    "js/player.js": "62e6dce5",
+    "js/app.js": "437d7eb5",
     "service/proxy-service.js": "4ad9b24e"
   }
 }

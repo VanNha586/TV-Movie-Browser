@@ -81,6 +81,9 @@ function runStaticTizenAudit() {
         assert.strictEqual(hasAllow && hasLegacyFs, false, 'iframe tag must not combine allow= with redundant allowfullscreen: ' + iframeTags[fIdx]);
     }
     assert.ok(/html\.player-open\s+#app-shell\s*\{/.test(css), 'css/style.css must define html.player-open #app-shell to prevent GPU overdraw during playback');
+    assert.ok(/\.app-boot-splash\.is-dismissed\s*\{[^}]*display:\s*none/i.test(css), '.app-boot-splash.is-dismissed must set display: none so boot splash is removed from GPU compositor');
+    assert.ok(/\.app-boot-splash\.is-dismissed\s+\.boot-progress-bar\s*\{[^}]*animation:\s*none/i.test(css), '.app-boot-splash.is-dismissed .boot-progress-bar must stop infinite animation');
+    assert.ok(/\.video-osd\.osd-hidden\s*\{[^}]*visibility:\s*hidden/i.test(css), '.video-osd.osd-hidden must set visibility: hidden');
 }
 
 /* ==========================================================================

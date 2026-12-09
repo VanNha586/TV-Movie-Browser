@@ -272,6 +272,81 @@ async function testTizen3CompatAndResilience() {
         var sanitized = await global.TVStorage.init();
         assert.strictEqual(sanitized.movies[0].poster, '', 'sanitizeState must strip legacy 403 demo movie posters');
         assert.strictEqual(sanitized.history[0].poster, '', 'sanitizeState must strip legacy 403 demo history posters');
+
+        // 8. Pure Direct-First Mode on Tizen TV (no /health pings, no launchAppControl), Custom Cloud Proxy URL, OPhim parser & HHTM direct MP4 priority
+        var tizenPingCount = 0;
+        var tizenLaunchCount = 0;
+        var savedTizen = global.tizen;
+        global.tizen = {
+            ApplicationControl: function () {},
+            application: {
+                getCurrentApplication: function () { return { appInfo: { packageId: 'S3kym873zX' } }; },
+                launchAppControl: function () { tizenLaunchCount++; }
+            }
+        };
+        mockFetch = function (url) {
+            if (url.indexOf('/health') !== -1) {
+                tizenPingCount++;
+                return Promise.reject(new Error('Should not ping local proxy in Direct-First mode'));
+            }
+            if (url.indexOf('hhtm.shop/phim-test/tap-1') !== -1) {
+                return Promise.resolve({
+                    ok: true,
+                    status: 200,
+                    text: function () {
+                        return Promise.resolve(
+                            '<script>var $checkLink1 = "https://streamrpt2.site/play-fb-v8/1"; var $checkLink4 = "https://streamrpt2.site/o2/4k.m3u8";</script>'
+                        );
+                    }
+                });
+            }
+            if (url.indexOf('play-fb-v8/1') !== -1) {
+                return Promise.resolve({
+                    ok: true,
+                    status: 200,
+                    text: function () { return Promise.resolve('<script>var cccc = "https://scontent.xx.fbcdn.net/direct720.mp4";</script>'); }
+                });
+            }
+            return Promise.reject(new Error('Unexpected URL in Direct-First test: ' + url));
+        };
+        delete require.cache[require.resolve('../js/resolver.js')];
+        require('../js/resolver.js');
+        var directProxyRes = await global.TVResolver.ensureProxyReady(false);
+        assert.strictEqual(directProxyRes, false);
+        assert.strictEqual(tizenPingCount, 0, 'Tizen Direct-First mode must make ZERO /health requests when proxy is not forced');
+        assert.strictEqual(tizenLaunchCount, 0, 'Tizen Direct-First mode must make ZERO launchAppControl calls');
+
+        // HHTM without proxy automatically picks direct proxy-free fbcdn MP4 even when q=4k
+        var hhtmDirectTarget = await global.TVResolver.resolvePlayableTarget('hhtm://play?url=' + encodeURIComponent('https://hhtm.shop/phim-test/tap-1') + '&q=4k');
+        assert.strictEqual(hhtmDirectTarget.kind, 'video');
+        assert.strictEqual(hhtmDirectTarget.url, 'https://scontent.xx.fbcdn.net/direct720.mp4', 'Without proxy, HHTM must prioritize direct MP4 for hardware AVPlay');
+
+        // Custom Cloud Proxy URL normalization & HLS relay routing
+        global.TVStorage.updateSettings({ customProxyUrl: 'https://my-proxy.workers.dev///' }, true);
+        assert.strictEqual(global.TVResolver.getActiveProxyBase(), 'https://my-proxy.workers.dev');
+        assert.ok(
+            global.TVResolver.getHlsRelayUrl('https://cdn.example.com/a.m3u8', 'https://ref.example/').indexOf('https://my-proxy.workers.dev/hls.m3u8?url=') === 0,
+            'getHlsRelayUrl must route through configured Custom Cloud Proxy URL'
+        );
+        global.TVStorage.updateSettings({ customProxyUrl: '' }, true);
+
+        // OPhim direct .m3u8 parser
+        var ophimParsed = global.TVResolver.parseOphimMovieDetail({
+            movie: { name: 'Đấu Phá Thương Khung', origin_name: 'Fights Break Sphere', slug: 'dau-pha', year: 2025 },
+            episodes: [
+                {
+                    server_name: 'Vietsub #1',
+                    server_data: [{ name: '1', slug: 'tap-1', link_m3u8: 'https://vip.opstream10.com/2025/ep1/index.m3u8' }]
+                },
+                {
+                    server_name: 'Thuyết Minh #1',
+                    server_data: [{ name: '1', slug: 'tap-1', link_m3u8: 'https://vip.opstream10.com/2025/ep1-tm/index.m3u8' }]
+                }
+            ]
+        }, 'dau-pha');
+        assert.ok(ophimParsed && ophimParsed.servers.length === 2, 'parseOphimMovieDetail must parse Vietsub & Thuyết Minh direct .m3u8 servers');
+        assert.strictEqual(ophimParsed.servers[1].episodes[0].url, 'https://vip.opstream10.com/2025/ep1-tm/index.m3u8');
+        global.tizen = savedTizen;
     } finally {
         global.URL = savedURL;
         global.URLSearchParams = savedURLSearchParams;

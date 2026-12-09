@@ -91,7 +91,8 @@
                 videoFit: 'contain',
                 volume: 85,
                 playerEngine: 'auto',
-                videoQuality: 'auto'
+                videoQuality: 'auto',
+                customProxyUrl: ''
             },
             browserState: {
                 lastUrl: 'portal://phim-moi',
@@ -440,6 +441,7 @@
         if (['720p', '1080p', 'auto'].indexOf(mergedSettings.videoQuality) === -1) {
             mergedSettings.videoQuality = 'auto';
         }
+        mergedSettings.customProxyUrl = String(mergedSettings.customProxyUrl || '').trim().replace(/\/+$/, '');
 
         var brokenDemoPosterRe = /^https?:\/\/commondatastorage\.googleapis\.com\/gtv-videos-bucket\/sample\/images\//i;
         var cleanMovies = (Array.isArray(candidate.movies) ? candidate.movies : base.movies).map(function (m) {
