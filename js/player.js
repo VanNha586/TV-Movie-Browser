@@ -107,6 +107,15 @@
         return QUALITY_LABELS[s.videoQuality] ? s.videoQuality : 'auto';
     }
 
+    function detectServerQualityTag(movie) {
+        if (!movie) return '';
+        var text = ((movie.title || '') + ' ' + (movie.category || '')).toLowerCase();
+        if (text.indexOf('720p') !== -1 || text.indexOf('wi-fi yếu') !== -1 || text.indexOf('wifi yếu') !== -1) {
+            return '720p';
+        }
+        return '';
+    }
+
     function pickMaxHlsCapLevel(levels, qualityPref) {
         if (!Array.isArray(levels) || levels.length <= 1 || qualityPref === 'auto') {
             return -1;
@@ -781,6 +790,10 @@
                 return;
             }
             session.resolvedTarget = target;
+            if (target.qualityTag === '720p' && getQualityPref() === 'auto') {
+                window.TVStorage.updateSettings({ videoQuality: '720p' });
+                syncControlsUI();
+            }
             if (avBtn) {
                 avBtn.style.display = (canUseAvPlay() && target.kind !== 'embed') ? 'inline-flex' : 'none';
             }
@@ -1466,6 +1479,10 @@
             session.episodeIndex = idx;
             session.directTitle = '';
             session.directUrl = '';
+
+            if (detectServerQualityTag(movie) === '720p' && getQualityPref() !== '720p') {
+                window.TVStorage.updateSettings({ videoQuality: '720p' });
+            }
 
             this._mountOverlay();
             loadCurrentEpisode(explicitStartSec);

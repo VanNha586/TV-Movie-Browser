@@ -794,6 +794,48 @@ async function runRemoteAndPlayerTests() {
     global.TVStorage.updateSettings({ videoQuality: 'auto', playerEngine: 'auto' }, true);
     delete global.Hls;
     global.TVPlayer.close();
+
+    // Test: opening a 720p (Wi-Fi yếu) server movie while videoQuality is 'auto'
+    // must set quality label to 720p and persist videoQuality='720p' for next session.
+    var saved720pMovie = global.TVStorage.saveMovie({
+        title: 'Phàm Nhân Tu Tiên (Thuyết Minh HD 720p (Wi-Fi yếu))',
+        category: '4K / 1080P • Thuyết Minh HD 720p (Wi-Fi yếu)',
+        episodes: [{ name: 'Tập 1', url: 'https://cdn.example.com/ep1.m3u8' }]
+    });
+    global.TVPlayer.openMovie(saved720pMovie.id, 0);
+    await new Promise(function (r) { setTimeout(r, 30); });
+
+    assert.strictEqual(
+        global.TVStorage.getSettings().videoQuality,
+        '720p',
+        'Selecting 720p (Wi-Fi yếu) server must persist videoQuality=720p in TVStorage'
+    );
+    assert.strictEqual(
+        document.getElementById('player-quality-label').textContent,
+        'Chất lượng: 720p (Wi-Fi yếu)',
+        'Player quality button must display 720p (Wi-Fi yếu) instead of Auto'
+    );
+    global.TVPlayer.close();
+
+    // Next movie opened without 720p tag must still retain persisted 720p quality
+    var nextMovie = global.TVStorage.saveMovie({
+        title: 'Phim Khác',
+        category: '1080P',
+        episodes: [{ name: 'Tập 1', url: 'https://cdn.example.com/other.m3u8' }]
+    });
+    global.TVPlayer.openMovie(nextMovie.id, 0);
+    await new Promise(function (r) { setTimeout(r, 30); });
+    assert.strictEqual(
+        global.TVStorage.getSettings().videoQuality,
+        '720p',
+        'Persisted 720p quality must be retained for subsequent movie playback'
+    );
+    assert.strictEqual(
+        document.getElementById('player-quality-label').textContent,
+        'Chất lượng: 720p (Wi-Fi yếu)'
+    );
+    global.TVPlayer.close();
+    global.TVStorage.updateSettings({ videoQuality: 'auto', playerEngine: 'auto' }, true);
 }
 
 (async function main() {
